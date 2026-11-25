@@ -98,7 +98,63 @@ $script:AppRoot = $PSScriptRoot
 $script:ToolsRoot = Join-Path $script:AppRoot 'tools'
 $script:PowerShellExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
-# Arbeitsverzeichnis bestimmen (bei Datei -> Elternordner)
+# Aktiven/zuletzt benutzten Windows-Explorer-Ordner ermitteln (z. B. beim Start über Taskleiste/Hotkey)
+function Get-ActiveExplorerPath {
+    try {
+        if (-not ('Ctools.WindowZOrder' -as [type])) {
+            Add-Type -Language CSharp -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+namespace Ctools {
+    public static class WindowZOrder {
+        [DllImport("user32.dll")] private static extern IntPtr GetTopWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+        private const uint GW_HWNDNEXT = 2;
+
+        public static Dictionary<long, int> GetRanks() {
+            var map = new Dictionary<long, int>();
+            IntPtr h = GetTopWindow(IntPtr.Zero);
+            int rank = 0;
+            while (h != IntPtr.Zero && rank < 4096) {
+                long key = h.ToInt64();
+                if (!map.ContainsKey(key)) map[key] = rank;
+                h = GetWindow(h, GW_HWNDNEXT);
+                rank++;
+            }
+            return map;
+        }
+    }
+}
+'@
+        }
+
+        $shell = New-Object -ComObject Shell.Application
+        $ranks = [Ctools.WindowZOrder]::GetRanks()
+        $bestPath = $null
+        $bestRank = [int]::MaxValue
+
+        foreach ($w in @($shell.Windows())) {
+            try {
+                if ($null -eq $w -or $null -eq $w.Document -or $null -eq $w.Document.Folder) { continue }
+                $p = [string]$w.Document.Folder.Self.Path
+                if ([string]::IsNullOrWhiteSpace($p) -or -not [System.IO.Directory]::Exists($p)) { continue }
+                $hwnd = [long]$w.HWND
+                $rank = if ($ranks.ContainsKey($hwnd)) { $ranks[$hwnd] } else { [int]::MaxValue - 1 }
+                if ($rank -lt $bestRank) {
+                    $bestRank = $rank
+                    $bestPath = $p
+                }
+            } catch {}
+        }
+        return $bestPath
+    } catch {
+        return $null
+    }
+}
+
+# Arbeitsverzeichnis bestimmen (Parameter -> aktiver Explorer-Ordner -> Desktop)
 function Resolve-InitialWorkingDir {
     param([string]$InputPath)
     if (-not [string]::IsNullOrWhiteSpace($InputPath)) {
@@ -107,6 +163,10 @@ function Resolve-InitialWorkingDir {
             if ([System.IO.Directory]::Exists($full)) { return $full }
             if ([System.IO.File]::Exists($full)) { return [System.IO.Path]::GetDirectoryName($full) }
         } catch {}
+    }
+    $explorerDir = Get-ActiveExplorerPath
+    if (-not [string]::IsNullOrWhiteSpace($explorerDir) -and [System.IO.Directory]::Exists($explorerDir)) {
+        return $explorerDir
     }
     $desktop = [Environment]::GetFolderPath('Desktop')
     if ([System.IO.Directory]::Exists($desktop)) { return $desktop }
