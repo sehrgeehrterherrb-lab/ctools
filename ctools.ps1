@@ -229,17 +229,35 @@ function Invoke-GitSync {
 }
 
 function Install-SendToShortcut {
+    $icoPath = Join-Path $script:AppRoot 'ctools.ico'
+    $iconLoc = if ([System.IO.File]::Exists($icoPath)) { "$icoPath,0" } else { "$env:SystemRoot\System32\shell32.dll,21" }
+    $argsStr = '-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "' + (Join-Path $script:AppRoot 'ctools.ps1') + '"'
+
+    $shell = New-Object -ComObject WScript.Shell
+
+    # 1. SendTo-Eintrag
     $sendTo = [Environment]::GetFolderPath('SendTo')
     $shortcutPath = Join-Path $sendTo 'Hier ctools öffnen.lnk'
-    $shell = New-Object -ComObject WScript.Shell
     $sc = $shell.CreateShortcut($shortcutPath)
     $sc.TargetPath = $script:PowerShellExe
-    $sc.Arguments = '-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "' + (Join-Path $script:AppRoot 'ctools.ps1') + '"'
+    $sc.Arguments = $argsStr
     $sc.WorkingDirectory = $script:AppRoot
     $sc.Description = 'ctools für den ausgewählten Ordner öffnen'
-    $sc.IconLocation = "$env:SystemRoot\System32\shell32.dll,21"
+    $sc.IconLocation = $iconLoc
     $sc.Save()
-    return $shortcutPath
+
+    # 2. Startmenü-Verknüpfung (für einfaches Anheften an die Windows-11-Taskleiste)
+    $startMenu = [Environment]::GetFolderPath('Programs')
+    $startShortcutPath = Join-Path $startMenu 'ctools.lnk'
+    $sc2 = $shell.CreateShortcut($startShortcutPath)
+    $sc2.TargetPath = $script:PowerShellExe
+    $sc2.Arguments = $argsStr
+    $sc2.WorkingDirectory = $script:AppRoot
+    $sc2.Description = 'ctools (öffnet automatisch den aktiven Explorer-Ordner)'
+    $sc2.IconLocation = $iconLoc
+    $sc2.Save()
+
+    return "$shortcutPath`n$startShortcutPath"
 }
 
 function Load-ToolManifests {
@@ -449,6 +467,12 @@ $btnCancel         = $window.FindName('BtnCancel')
 $txtLog            = $window.FindName('TxtLog')
 
 $window.Title = "ctools $($script:VersionInfo.Display)"
+$icoFile = Join-Path $script:AppRoot 'ctools.ico'
+if ([System.IO.File]::Exists($icoFile)) {
+    try {
+        $window.Icon = [System.Windows.Media.Imaging.BitmapFrame]::Create([Uri]::new($icoFile))
+    } catch {}
+}
 $txtVersion.Text = $script:VersionInfo.Display
 $txtWorkingDir.Text = $script:WorkingDir
 

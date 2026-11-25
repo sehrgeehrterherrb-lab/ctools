@@ -1,8 +1,8 @@
 ﻿#requires -Version 5.1
 <#
-Legt einmalig die SendTo-Verknüpfung "Hier ctools öffnen" an, die direkt auf
-ctools.ps1 im aktuellen (Git-)Verzeichnis zeigt. Bei späteren Git-Updates muss
-nichts neu installiert werden.
+Legt einmalig folgende Verknüpfungen mit eigenem ctools.ico an:
+1. SendTo ("Hier ctools öffnen")
+2. Startmenü ("ctools") – kann dort per Rechtsklick direkt an die Taskleiste angeheftet werden.
 #>
 
 $ErrorActionPreference = 'Stop'
@@ -13,21 +13,38 @@ if (-not (Test-Path -LiteralPath $ctoolsScript)) {
     throw "ctools.ps1 wurde nicht gefunden: $ctoolsScript"
 }
 
-$sendTo = [Environment]::GetFolderPath('SendTo')
-$shortcutPath = Join-Path $sendTo 'Hier ctools öffnen.lnk'
+$icoPath = Join-Path $appRoot 'ctools.ico'
+$iconLoc = if (Test-Path -LiteralPath $icoPath) { "$icoPath,0" } else { "$env:SystemRoot\System32\shell32.dll,21" }
+$psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$argsStr = '-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "' + $ctoolsScript + '"'
 
 $shell = New-Object -ComObject WScript.Shell
-$sc = $shell.CreateShortcut($shortcutPath)
-$sc.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$sc.Arguments = '-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "' + $ctoolsScript + '"'
-$sc.WorkingDirectory = $appRoot
-$sc.Description = 'ctools für den ausgewählten Ordner öffnen'
-$sc.IconLocation = "$env:SystemRoot\System32\shell32.dll,21"
-$sc.Save()
+
+# 1. SendTo
+$sendTo = [Environment]::GetFolderPath('SendTo')
+$sendToLink = Join-Path $sendTo 'Hier ctools öffnen.lnk'
+$sc1 = $shell.CreateShortcut($sendToLink)
+$sc1.TargetPath = $psExe
+$sc1.Arguments = $argsStr
+$sc1.WorkingDirectory = $appRoot
+$sc1.Description = 'ctools für den ausgewählten Ordner öffnen'
+$sc1.IconLocation = $iconLoc
+$sc1.Save()
+
+# 2. Startmenü (zum einfachen Anpinnen an die Taskleiste)
+$startMenu = [Environment]::GetFolderPath('Programs')
+$startLink = Join-Path $startMenu 'ctools.lnk'
+$sc2 = $shell.CreateShortcut($startLink)
+$sc2.TargetPath = $psExe
+$sc2.Arguments = $argsStr
+$sc2.WorkingDirectory = $appRoot
+$sc2.Description = 'ctools (öffnet automatisch den aktiven Explorer-Ordner)'
+$sc2.IconLocation = $iconLoc
+$sc2.Save()
 
 Add-Type -AssemblyName System.Windows.Forms
 [System.Windows.Forms.MessageBox]::Show(
-    "SendTo-Verknüpfung wurde eingerichtet:`n$shortcutPath`n`nVerwendung:`nRechtsklick auf einen Ordner -> Senden an -> Hier ctools öffnen",
+    "Verknüpfungen wurden eingerichtet:`n`n1) Senden an:`n$sendToLink`n`n2) Startmenü (für Taskleiste):`n$startLink`n`nTipp: Öffne das Startmenü, suche nach 'ctools' -> Rechtsklick -> 'An Taskleiste anheften'.",
     'ctools – eingerichtet',
     [System.Windows.Forms.MessageBoxButtons]::OK,
     [System.Windows.Forms.MessageBoxIcon]::Information
