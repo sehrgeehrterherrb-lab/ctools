@@ -56,10 +56,19 @@ function Invoke-GhostscriptConversion {
     param(
         [string]$Ghostscript,
         [string]$Source,
-        [string]$OutputICC
+        [string]$OutputICC,
+        [string]$OutputDirectory = ''
     )
 
-    $directory = [System.IO.Path]::GetDirectoryName($Source)
+    $directory = if (-not [string]::IsNullOrWhiteSpace($OutputDirectory)) {
+        $OutputDirectory.Trim()
+    } else {
+        [System.IO.Path]::GetDirectoryName($Source)
+    }
+    if (-not [System.IO.Directory]::Exists($directory)) {
+        [void][System.IO.Directory]::CreateDirectory($directory)
+    }
+
     $baseName  = [System.IO.Path]::GetFileNameWithoutExtension($Source)
     $output    = Join-Path $directory ($baseName + '_CMYK.pdf')
 
@@ -222,16 +231,22 @@ try {
                 throw 'Keine PDF-Dateien ausgewählt.'
             }
 
-            Send-Log "Starte CMYK-Konvertierung für $($files.Count) Datei(en) mit Profil '$profileName'…" 'info'
+            $outputDir = if ($ctx.params -and $ctx.params.PSObject.Properties['outputDir']) { ([string]$ctx.params.outputDir).Trim() } else { '' }
+            if ([string]::IsNullOrWhiteSpace($outputDir)) { $outputDir = $workingDir }
+            if (-not [System.IO.Directory]::Exists($outputDir)) {
+                [void][System.IO.Directory]::CreateDirectory($outputDir)
+            }
+
+            Send-Log "Starte CMYK-Konvertierung für $($files.Count) Datei(en) mit Profil '$profileName' nach '$outputDir'…" 'info'
             $ok = 0; $err = 0; $idx = 0
             foreach ($f in $files) {
                 $idx++
                 $pct = [int][Math]::Round((($idx - 1) * 100.0) / $files.Count)
                 Send-Progress $pct "Konvertiere ($idx/$($files.Count)): $(Split-Path $f -Leaf)"
                 try {
-                    $out = Invoke-GhostscriptConversion -Ghostscript $gs -Source $f -OutputICC $profilePath
+                    $out = Invoke-GhostscriptConversion -Ghostscript $gs -Source $f -OutputICC $profilePath -OutputDirectory $outputDir
                     $ok++
-                    Send-Log "Erstellt: $(Split-Path $out -Leaf)" 'ok'
+                    Send-Log "Erstellt: $out" 'ok'
                 } catch {
                     $err++
                     Send-Log $_.Exception.Message 'error'

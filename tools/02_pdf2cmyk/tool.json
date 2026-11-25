@@ -31,7 +31,14 @@
           "id": "profile",
           "label": "ICC-Profil:",
           "optionsFrom": "files:Profiles/*.icc",
-          "width": 230
+          "width": 215
+        },
+        {
+          "type": "folder",
+          "id": "outputDir",
+          "label": "Zielordner:",
+          "default": "{workingDir}",
+          "width": 200
         },
         {
           "type": "button",

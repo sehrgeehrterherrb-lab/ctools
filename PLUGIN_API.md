@@ -76,6 +76,7 @@ tools/03_mein_tool/
 - **`button`**: `id`, `label`, `action`, optional `style` (`default` | `primary` | `accent` | `danger`), `tooltip`, `requiresSelection` (bool), `confirm` (Bestätigungstext).
 - **`number`**: `id`, `label`, `default`, `min`, `max`, `width`.
 - **`text`**: `id`, `label`, `default`, `width`.
+- **`folder`**: `id`, `label`, `default` (`"{workingDir}"` für automatische Übernahme des aktuellen Arbeitsverzeichnisses), `width` – Textfeld mit Ordnerauswahl-Button (`…`).
 - **`select`**: `id`, `label`, entweder `options` (`[{"value":"...","label":"..."}]`) oder `optionsFrom` (`"files:Unterordner/*.ext"`), optional `default`, `width`.
 - **`checkbox`**: `id`, `label`, `default`.
 

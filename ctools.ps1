@@ -292,6 +292,7 @@ $script:Tools = @(Load-ToolManifests)
 $script:ActiveTool = $null
 $script:ToolControls = @{}   # toolId -> @{ paramId = UIElement }
 $script:ToolButtons = @{}    # toolId -> List of @{ Button; Def }
+$script:AutoSyncFolderBoxes = New-Object 'System.Collections.Generic.List[object]'
 $script:CurrentTable = $null
 $script:CurrentTableKeyField = ''
 $script:CurrentTableSelectable = $false
@@ -1025,6 +1026,61 @@ function Build-RibbonForTool {
                     $paramMap[[string]$ctrlDef.id] = $tb
                     [void]$ctrlPanel.Children.Add($wrap)
                 }
+                'folder' {
+                    $wrap = New-Object System.Windows.Controls.StackPanel
+                    $wrap.Orientation = 'Horizontal'
+                    $wrap.VerticalAlignment = 'Center'
+                    $wrap.Margin = New-Object System.Windows.Thickness(4, 2, 6, 2)
+                    if ($ctrlDef.PSObject.Properties['label'] -and $ctrlDef.label) {
+                        $lbl = New-Object System.Windows.Controls.TextBlock
+                        $lbl.Text = [string]$ctrlDef.label
+                        $lbl.VerticalAlignment = 'Center'
+                        $lbl.Margin = New-Object System.Windows.Thickness(0, 0, 5, 0)
+                        $lbl.FontSize = 12
+                        [void]$wrap.Children.Add($lbl)
+                    }
+                    $tb = New-Object System.Windows.Controls.TextBox
+                    $tb.Tag = 'folder'
+                    $defVal = if ($ctrlDef.PSObject.Properties['default']) { [string]$ctrlDef.default } else { '{workingDir}' }
+                    if ($defVal -eq '{workingDir}') {
+                        $tb.Text = $script:WorkingDir
+                        [void]$script:AutoSyncFolderBoxes.Add($tb)
+                    } else {
+                        $tb.Text = $defVal
+                    }
+                    $tb.Width = if ($ctrlDef.PSObject.Properties['width']) { [int]$ctrlDef.width } else { 210 }
+                    $tb.Height = 28
+                    $tb.VerticalContentAlignment = 'Center'
+                    $tb.Padding = New-Object System.Windows.Thickness(5, 0, 5, 0)
+                    [void]$wrap.Children.Add($tb)
+
+                    $pickBtn = New-Object System.Windows.Controls.Button
+                    $pickBtn.Content = '…'
+                    $pickBtn.Style = $window.FindResource('HeaderBtn')
+                    $pickBtn.Width = 30
+                    $pickBtn.Height = 28
+                    $pickBtn.Padding = New-Object System.Windows.Thickness(0)
+                    $pickBtn.Margin = New-Object System.Windows.Thickness(3, 0, 0, 0)
+                    $pickBtn.ToolTip = 'Zielordner auswählen'
+                    $pickBtn.Tag = $tb
+                    $pickBtn.add_Click({
+                        param($s, $e)
+                        $targetBox = $s.Tag
+                        $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+                        $dlg.Description = 'Zielordner auswählen'
+                        if ([System.IO.Directory]::Exists($targetBox.Text.Trim())) {
+                            $dlg.SelectedPath = $targetBox.Text.Trim()
+                        } elseif ([System.IO.Directory]::Exists($txtWorkingDir.Text.Trim())) {
+                            $dlg.SelectedPath = $txtWorkingDir.Text.Trim()
+                        }
+                        if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+                            $targetBox.Text = $dlg.SelectedPath
+                        }
+                    })
+                    [void]$wrap.Children.Add($pickBtn)
+                    $paramMap[[string]$ctrlDef.id] = $tb
+                    [void]$ctrlPanel.Children.Add($wrap)
+                }
                 'select' {
                     $wrap = New-Object System.Windows.Controls.StackPanel
                     $wrap.Orientation = 'Horizontal'
@@ -1188,6 +1244,16 @@ $ribbonTabs.add_SelectionChanged({
     }
 })
 
+function Sync-WorkingDirFolderControls {
+    param([string]$OldDir, [string]$NewDir)
+    foreach ($tb in $script:AutoSyncFolderBoxes) {
+        $cur = $tb.Text.Trim()
+        if ([string]::IsNullOrWhiteSpace($cur) -or [string]::Equals($cur, $OldDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $tb.Text = $NewDir
+        }
+    }
+}
+
 $btnBrowse.add_Click({
     $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
     $dlg.Description = 'Arbeitsverzeichnis für ctools wählen'
@@ -1195,8 +1261,10 @@ $btnBrowse.add_Click({
         $dlg.SelectedPath = $txtWorkingDir.Text.Trim()
     }
     if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+        $oldDir = $script:WorkingDir
         $txtWorkingDir.Text = $dlg.SelectedPath
         $script:WorkingDir = $dlg.SelectedPath
+        Sync-WorkingDirFolderControls -OldDir $oldDir -NewDir $dlg.SelectedPath
         if ($null -ne $script:ActiveTool -and $script:ActiveTool.OnActivateAction) {
             Invoke-ToolAction -Tool $script:ActiveTool -Action $script:ActiveTool.OnActivateAction
         }
@@ -1206,6 +1274,12 @@ $btnBrowse.add_Click({
 $txtWorkingDir.add_KeyDown({
     param($s, $e)
     if ($e.Key -eq [System.Windows.Input.Key]::Enter) {
+        $newDir = $txtWorkingDir.Text.Trim()
+        if ([System.IO.Directory]::Exists($newDir)) {
+            $oldDir = $script:WorkingDir
+            $script:WorkingDir = $newDir
+            Sync-WorkingDirFolderControls -OldDir $oldDir -NewDir $newDir
+        }
         if ($null -ne $script:ActiveTool -and $script:ActiveTool.OnActivateAction) {
             Invoke-ToolAction -Tool $script:ActiveTool -Action $script:ActiveTool.OnActivateAction
         }
