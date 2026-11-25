@@ -618,6 +618,119 @@ function Restore-DirectoryFromArchive {
     }
 }
 
+# --- Direkte Unterordner des aktuellen Verzeichnisses (Standard-Explorer-Ansicht) ---
+function Show-Subfolders {
+    param([string]$WorkingDir)
+    $root = Normalize-Path $WorkingDir
+    Send-Progress -1 "Lese Unterordner in $root…"
+
+    $stats = New-Object 'System.Collections.Generic.List[object]'
+    try {
+        $srcDriveRoot = [System.IO.Path]::GetPathRoot((Normalize-Path $SourceRoot))
+        $dSrc = New-Object System.IO.DriveInfo($srcDriveRoot)
+        if ($dSrc.IsReady) {
+            $pctFree = [Math]::Round(($dSrc.AvailableFreeSpace * 100.0) / $dSrc.TotalSize, 1)
+            $tone = if ($pctFree -lt 15) { 'danger' } elseif ($pctFree -lt 25) { 'warn' } else { 'ok' }
+            $stats.Add(@{ label = "Frei auf $srcDriveRoot"; value = Format-Bytes $dSrc.AvailableFreeSpace; sub = "$pctFree% frei"; tone = $tone })
+        }
+    } catch {}
+
+    try {
+        $tgtDriveRoot = [System.IO.Path]::GetPathRoot((Normalize-Path $TargetRoot))
+        $dTgt = New-Object System.IO.DriveInfo($tgtDriveRoot)
+        if ($dTgt.IsReady) {
+            $pctFree = [Math]::Round(($dTgt.AvailableFreeSpace * 100.0) / $dTgt.TotalSize, 1)
+            $tone = if ($pctFree -lt 10) { 'danger' } elseif ($pctFree -lt 20) { 'warn' } else { 'normal' }
+            $stats.Add(@{ label = "Frei auf $tgtDriveRoot"; value = Format-Bytes $dTgt.AvailableFreeSpace; sub = "$pctFree% frei"; tone = $tone })
+        } else {
+            $stats.Add(@{ label = "Laufwerk $tgtDriveRoot"; value = 'Nicht bereit'; sub = $TargetRoot; tone = 'warn' })
+        }
+    } catch {}
+
+    $entries = New-Object 'System.Collections.Generic.List[object]'
+    [int]$localCount = 0
+    [int]$junctionCount = 0
+    [long]$localTotalBytes = 0
+
+    if ([System.IO.Directory]::Exists($root)) {
+        $subDirs = @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)
+        foreach ($d in $subDirs) {
+            $isJunction = (($d.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+            $sz = Get-DirectorySizeFast -Root $d.FullName
+            $inSource = Test-IsDescendantPath $d.FullName $SourceRoot
+
+            $statusText = if ($isJunction) {
+                $junctionCount++
+                'Ausgelagert (Junction)'
+            } elseif ($inSource) {
+                $localCount++
+                $localTotalBytes += $sz.Bytes
+                'Lokal'
+            } else {
+                $localCount++
+                $localTotalBytes += $sz.Bytes
+                'Außerhalb Quellstamm'
+            }
+
+            $entries.Add([pscustomobject]@{
+                Path      = $d.FullName
+                Name      = $d.Name
+                Status    = $statusText
+                Bytes     = [long]$sz.Bytes
+                SizeText  = Format-Bytes $sz.Bytes
+                FileCount = [string]$sz.Files
+                Modified  = $d.LastWriteTime.ToString('dd.MM.yyyy HH:mm')
+            })
+        }
+    }
+
+    $stats.Add(@{
+        label = 'Lokale Unterordner'
+        value = Format-Bytes $localTotalBytes
+        sub   = "$localCount lokal, $junctionCount ausgelagert"
+        tone  = 'normal'
+    })
+
+    $curLeaf = [System.IO.Path]::GetFileName($root)
+    if ([string]::IsNullOrWhiteSpace($curLeaf)) { $curLeaf = $root }
+    $stats.Add(@{
+        label = 'Aktueller Ordner'
+        value = $curLeaf
+        sub   = if (Test-IsDescendantPath $root $SourceRoot) { 'Im Quellstamm' } elseif (Test-PathEqual $root $SourceRoot) { 'Quellstamm' } else { 'Außerhalb Quellstamm' }
+        tone  = 'normal'
+    })
+
+    $rows = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($e in ($entries | Sort-Object Bytes -Descending)) {
+        $rows.Add(@{
+            Path      = $e.Path
+            Name      = $e.Name
+            Status    = $e.Status
+            SizeText  = $e.SizeText
+            FileCount = $e.FileCount
+            Modified  = $e.Modified
+            _checked  = $false
+        })
+    }
+
+    Send-Event @{ type = 'stats'; items = $stats.ToArray() }
+    Send-Event @{
+        type       = 'table'
+        selectable = $true
+        keyField   = 'Path'
+        columns    = @(
+            @{ field = 'Name';      header = 'Unterordner'; width = 230 }
+            @{ field = 'Status';    header = 'Status';      width = 160 }
+            @{ field = 'SizeText';  header = 'Größe';       width = 100 }
+            @{ field = 'FileCount'; header = 'Dateien';     width = 75 }
+            @{ field = 'Modified';  header = 'Geändert';    width = 130 }
+            @{ field = 'Path';      header = 'Pfad';        width = 0 }
+        )
+        rows       = $rows.ToArray()
+    }
+    Send-Progress 100 "$($rows.Count) Unterordner in '$curLeaf' geladen ($localCount lokal, $junctionCount ausgelagert)."
+}
+
 # --- Statistik & Übersicht ---
 function Show-Overview {
     param([string]$WorkingDir)
@@ -827,6 +940,9 @@ try {
     $workingDir = [string]$ctx.workingDir
 
     switch ($action) {
+        'ListSubfolders' {
+            Show-Subfolders -WorkingDir $workingDir
+        }
         'Overview' {
             Show-Overview -WorkingDir $workingDir
         }

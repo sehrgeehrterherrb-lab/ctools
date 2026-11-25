@@ -3,17 +3,24 @@
   "title": "Datengrab",
   "description": "Projektordner sicher per NTFS-Junction auf die große Platte auslagern, Speicherplatz prüfen und große Dateien finden.",
   "script": "run.ps1",
-  "onActivateAction": "Overview",
+  "onActivateAction": "ListSubfolders",
   "ribbon": [
     {
-      "group": "Übersicht",
+      "group": "Ansicht",
       "controls": [
+        {
+          "type": "button",
+          "id": "btnSubfolders",
+          "label": "Unterordner",
+          "action": "ListSubfolders",
+          "tooltip": "Direkte Unterordner im aktuellen Projektverzeichnis zum Auswählen anzeigen"
+        },
         {
           "type": "button",
           "id": "btnOverview",
           "label": "Statistik & Archive",
           "action": "Overview",
-          "tooltip": "Speicherplatz und alle ausgelagerten Ordner anzeigen"
+          "tooltip": "Speicherplatz und alle ausgelagerten Ordner im Datengrab anzeigen"
         }
       ]
     },
