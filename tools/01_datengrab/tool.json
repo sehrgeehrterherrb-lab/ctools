@@ -1,0 +1,83 @@
+{
+  "id": "datengrab",
+  "title": "Datengrab",
+  "description": "Projektordner sicher per NTFS-Junction auf die große Platte auslagern, Speicherplatz prüfen und große Dateien finden.",
+  "script": "run.ps1",
+  "onActivateAction": "Overview",
+  "ribbon": [
+    {
+      "group": "Übersicht",
+      "controls": [
+        {
+          "type": "button",
+          "id": "btnOverview",
+          "label": "Statistik & Archive",
+          "action": "Overview",
+          "tooltip": "Speicherplatz und alle ausgelagerten Ordner anzeigen"
+        }
+      ]
+    },
+    {
+      "group": "Aktueller Ordner",
+      "controls": [
+        {
+          "type": "button",
+          "id": "btnArchiveCurrent",
+          "label": "Ins Datengrab",
+          "action": "ArchiveCurrent",
+          "style": "primary",
+          "tooltip": "Aktuell geöffneten Ordner auf die große Platte verschieben und durch Junction ersetzen",
+          "confirm": "Den aktuell geöffneten Ordner per SHA-256 ins Datengrab auslagern?"
+        },
+        {
+          "type": "button",
+          "id": "btnRestoreCurrent",
+          "label": "Auf schnelle Platte",
+          "action": "RestoreCurrent",
+          "tooltip": "Aktuell geöffneten Datengrab-Ordner (Junction) auf die schnelle Platte zurückholen",
+          "confirm": "Den aktuell geöffneten Ordner aus dem Datengrab auf die schnelle Platte zurückholen?"
+        }
+      ]
+    },
+    {
+      "group": "Große Dateien & Batch",
+      "controls": [
+        {
+          "type": "number",
+          "id": "thresholdMB",
+          "label": "Ab (MB):",
+          "default": 100,
+          "min": 1,
+          "max": 100000,
+          "width": 70
+        },
+        {
+          "type": "button",
+          "id": "btnScanLarge",
+          "label": "Große Dateien suchen",
+          "action": "ScanLargeFiles",
+          "tooltip": "Sucht im aktuellen Ordner nach großen Dateien und gruppiert sie nach Ordner"
+        },
+        {
+          "type": "button",
+          "id": "btnBatchArchive",
+          "label": "Auswahl → Datengrab",
+          "action": "BatchArchive",
+          "style": "accent",
+          "requiresSelection": true,
+          "tooltip": "Alle angehakten Ordner nacheinander ins Datengrab verschieben",
+          "confirm": "Alle angehakten Ordner nacheinander ins Datengrab auslagern?"
+        },
+        {
+          "type": "button",
+          "id": "btnBatchRestore",
+          "label": "Auswahl → Schnell",
+          "action": "BatchRestore",
+          "requiresSelection": true,
+          "tooltip": "Alle angehakten aktiven Datengrab-Ordner wieder zurückholen",
+          "confirm": "Alle angehakten Archive auf die schnelle Platte zurückholen?"
+        }
+      ]
+    }
+  ]
+}

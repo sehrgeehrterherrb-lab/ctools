@@ -1,0 +1,903 @@
+﻿#requires -Version 5.1
+<#
+ctools Modul: Datengrab
+Kompatibel zu bestehenden .junction.ini-Archiven (FormatVersion=1, SHA256, PathHashLength=16).
+#>
+
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$ContextFile
+)
+
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+# --- Konfiguration (bewusst direkt hier im Skriptkopf) ---
+$SourceRoot       = 'C:\Users\carme\Desktop\Bildbearbeitung'
+$TargetRoot       = 'E:\video2'
+$MetadataFileName = '.junction.ini'
+
+# --- Plugin-API Helfer ---
+function Send-Event {
+    param([hashtable]$Payload)
+    [Console]::Out.WriteLine(($Payload | ConvertTo-Json -Depth 8 -Compress))
+    [Console]::Out.Flush()
+}
+
+function Send-Log {
+    param([string]$Text, [string]$Level = 'info')
+    Send-Event @{ type = 'log'; level = $Level; text = $Text }
+}
+
+function Send-Progress {
+    param([int]$Percent, [string]$Text)
+    Send-Event @{ type = 'progress'; percent = $Percent; text = $Text }
+}
+
+function Format-Bytes {
+    param([long]$Bytes)
+    if ($Bytes -ge 1TB) { return ('{0:N2} TB' -f ($Bytes / 1TB)) }
+    if ($Bytes -ge 1GB) { return ('{0:N2} GB' -f ($Bytes / 1GB)) }
+    if ($Bytes -ge 1MB) { return ('{0:N1} MB' -f ($Bytes / 1MB)) }
+    if ($Bytes -ge 1KB) { return ('{0:N0} KB' -f ($Bytes / 1KB)) }
+    return "$Bytes B"
+}
+
+function Normalize-Path {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $full = [System.IO.Path]::GetFullPath($Path)
+    if ($full.Length -gt 3) { $full = $full.TrimEnd([char]'\') }
+    return $full
+}
+
+function Test-PathEqual {
+    param([string]$A, [string]$B)
+    return [string]::Equals((Normalize-Path $A), (Normalize-Path $B), [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Test-IsDescendantPath {
+    param([string]$Child, [string]$Parent)
+    $c = Normalize-Path $Child
+    $p = (Normalize-Path $Parent).TrimEnd([char]'\')
+    if ([string]::Equals($c, $p, [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
+    return $c.StartsWith($p + '\', [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-PathKey {
+    param([string]$Path)
+    $canonical = (Normalize-Path $Path).ToLowerInvariant()
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($canonical)
+        $hash = $sha.ComputeHash($bytes)
+        return ([System.BitConverter]::ToString($hash).Replace('-', '').Substring(0, 16))
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+function Get-TargetPathForSource {
+    param([string]$Path)
+    $leaf = [System.IO.Path]::GetFileName((Normalize-Path $Path))
+    $key = Get-PathKey $Path
+    return Join-Path (Normalize-Path $TargetRoot) ($leaf + '_' + $key)
+}
+
+function Get-MetadataPath {
+    param([string]$TargetPath)
+    return Join-Path $TargetPath $MetadataFileName
+}
+
+function Read-Metadata {
+    param([Parameter(Mandatory = $true)][string]$TargetPath)
+    $metaPath = Get-MetadataPath $TargetPath
+    if (-not [System.IO.File]::Exists($metaPath)) {
+        throw "Im Archivordner fehlt die Verwaltungsdatei '$MetadataFileName'."
+    }
+    $result = @{}
+    foreach ($line in [System.IO.File]::ReadAllLines($metaPath, [System.Text.Encoding]::UTF8)) {
+        $sep = $line.IndexOf('=')
+        if ($sep -gt 0) {
+            $result[$line.Substring(0, $sep)] = $line.Substring($sep + 1)
+        }
+    }
+    foreach ($req in @('FormatVersion', 'SourcePath', 'TargetPath', 'Status', 'HashAlgorithm', 'PathHashLength')) {
+        if (-not $result.ContainsKey($req)) {
+            throw "Die Verwaltungsdatei ist unvollständig (Eintrag '$req' fehlt)."
+        }
+    }
+    if ($result['FormatVersion'] -ne '1' -or $result['HashAlgorithm'] -ne 'SHA256' -or $result['PathHashLength'] -ne '16') {
+        throw 'Die Verwaltungsdatei hat ein unbekanntes Format.'
+    }
+    return $result
+}
+
+function Write-Metadata {
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetPath,
+        [Parameter(Mandatory = $true)][string]$SourcePath,
+        [Parameter(Mandatory = $true)][string]$Status,
+        [string]$CreatedUtc = '',
+        [string]$UpdatedUtc = ''
+    )
+    $metaPath = Get-MetadataPath $TargetPath
+    if ([string]::IsNullOrWhiteSpace($CreatedUtc)) {
+        $CreatedUtc = [DateTime]::UtcNow.ToString('o')
+        if ([System.IO.File]::Exists($metaPath)) {
+            try {
+                $old = Read-Metadata $TargetPath
+                if ($old.ContainsKey('CreatedUtc')) { $CreatedUtc = $old['CreatedUtc'] }
+            } catch {}
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($UpdatedUtc)) {
+        $UpdatedUtc = [DateTime]::UtcNow.ToString('o')
+    }
+    $lines = New-Object 'System.Collections.Generic.List[string]'
+    [void]$lines.Add('FormatVersion=1')
+    [void]$lines.Add("SourcePath=$(Normalize-Path $SourcePath)")
+    [void]$lines.Add("TargetPath=$(Normalize-Path $TargetPath)")
+    [void]$lines.Add('HashAlgorithm=SHA256')
+    [void]$lines.Add('PathHashLength=16')
+    [void]$lines.Add("Status=$Status")
+    [void]$lines.Add("CreatedUtc=$CreatedUtc")
+    [void]$lines.Add("UpdatedUtc=$UpdatedUtc")
+
+    if ([System.IO.File]::Exists($metaPath)) {
+        $attrs = [System.IO.File]::GetAttributes($metaPath)
+        $clean = $attrs -band (-bnot [System.IO.FileAttributes]::Hidden)
+        if ($clean -ne $attrs) { [System.IO.File]::SetAttributes($metaPath, $clean) }
+    }
+    try {
+        [System.IO.File]::WriteAllLines($metaPath, $lines.ToArray(), [System.Text.Encoding]::UTF8)
+    } finally {
+        if ([System.IO.File]::Exists($metaPath)) {
+            try {
+                $a = [System.IO.File]::GetAttributes($metaPath)
+                [System.IO.File]::SetAttributes($metaPath, ($a -bor [System.IO.FileAttributes]::Hidden))
+            } catch {}
+        }
+    }
+}
+
+# --- Native NTFS-Junction Unterstützung ---
+function Initialize-NativeJunctionSupport {
+    if ('Datengrab.Reparse' -as [type]) { return }
+    Add-Type -Language CSharp -TypeDefinition @'
+using System;
+using System.IO;
+using System.Text;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+namespace Datengrab {
+    public static class Reparse {
+        private const uint GENERIC_READ = 0x80000000;
+        private const uint GENERIC_WRITE = 0x40000000;
+        private const uint FILE_SHARE_READ = 0x00000001;
+        private const uint FILE_SHARE_WRITE = 0x00000002;
+        private const uint FILE_SHARE_DELETE = 0x00000004;
+        private const uint OPEN_EXISTING = 3;
+        private const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
+        private const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+        private const uint FSCTL_GET_REPARSE_POINT = 0x000900A8;
+        private const uint FSCTL_SET_REPARSE_POINT = 0x000900A4;
+        private const uint FSCTL_DELETE_REPARSE_POINT = 0x000900AC;
+        private const uint IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateFile(
+            string lpFileName, uint dwDesiredAccess, uint dwShareMode,
+            IntPtr lpSecurityAttributes, uint dwCreationDisposition,
+            uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool CreateDirectory(string lpPathName, IntPtr lpSecurityAttributes);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool DeviceIoControl(
+            SafeFileHandle hDevice, uint dwIoControlCode,
+            byte[] lpInBuffer, int nInBufferSize,
+            byte[] lpOutBuffer, int nOutBufferSize,
+            out int lpBytesReturned, IntPtr lpOverlapped);
+
+        private static SafeFileHandle OpenReparse(string path, uint access) {
+            SafeFileHandle handle = CreateFile(
+                path, access,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                IntPtr.Zero, OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                IntPtr.Zero);
+            if (handle == null || handle.IsInvalid) {
+                int err = Marshal.GetLastWin32Error();
+                if (handle != null) handle.Dispose();
+                throw new IOException("Konnte Reparse Point nicht öffnen: " + path, new System.ComponentModel.Win32Exception(err));
+            }
+            return handle;
+        }
+
+        public static string GetMountPointTarget(string path) {
+            using (SafeFileHandle handle = OpenReparse(path, GENERIC_READ)) {
+                byte[] buffer = new byte[16384];
+                int returned;
+                if (!DeviceIoControl(handle, FSCTL_GET_REPARSE_POINT, null, 0, buffer, buffer.Length, out returned, IntPtr.Zero)) {
+                    throw new IOException("Junction-Ziel konnte nicht gelesen werden: " + path,
+                        new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()));
+                }
+                uint tag = BitConverter.ToUInt32(buffer, 0);
+                if (tag != IO_REPARSE_TAG_MOUNT_POINT) {
+                    throw new IOException("Kein NTFS-Junction-Reparse-Point: " + path);
+                }
+                ushort subOffset = BitConverter.ToUInt16(buffer, 8);
+                ushort subLength = BitConverter.ToUInt16(buffer, 10);
+                string target = Encoding.Unicode.GetString(buffer, 16 + subOffset, subLength);
+                if (target.StartsWith(@"\??\UNC\", StringComparison.OrdinalIgnoreCase)) {
+                    target = @"\\" + target.Substring(8);
+                } else if (target.StartsWith(@"\??\", StringComparison.OrdinalIgnoreCase)) {
+                    target = target.Substring(4);
+                }
+                return target;
+            }
+        }
+
+        public static void CreateJunction(string linkPath, string targetPath) {
+            if (!Directory.Exists(targetPath)) throw new IOException("Junction-Ziel existiert nicht: " + targetPath);
+            if (Directory.Exists(linkPath) || File.Exists(linkPath)) throw new IOException("Der Junction-Pfad ist bereits belegt: " + linkPath);
+            if (!CreateDirectory(linkPath, IntPtr.Zero)) {
+                throw new IOException("Junction-Ordner konnte nicht angelegt werden: " + linkPath,
+                    new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()));
+            }
+            string substitute = @"\??\" + targetPath;
+            byte[] subBytes = Encoding.Unicode.GetBytes(substitute);
+            byte[] printBytes = Encoding.Unicode.GetBytes(targetPath);
+            int pathLength = subBytes.Length + 2 + printBytes.Length + 2;
+            byte[] input = new byte[16 + pathLength];
+
+            Array.Copy(BitConverter.GetBytes(IO_REPARSE_TAG_MOUNT_POINT), 0, input, 0, 4);
+            Array.Copy(BitConverter.GetBytes((ushort)(8 + pathLength)), 0, input, 4, 2);
+            Array.Copy(BitConverter.GetBytes((ushort)0), 0, input, 6, 2);
+            Array.Copy(BitConverter.GetBytes((ushort)0), 0, input, 8, 2);
+            Array.Copy(BitConverter.GetBytes((ushort)subBytes.Length), 0, input, 10, 2);
+            Array.Copy(BitConverter.GetBytes((ushort)(subBytes.Length + 2)), 0, input, 12, 2);
+            Array.Copy(BitConverter.GetBytes((ushort)printBytes.Length), 0, input, 14, 2);
+            Array.Copy(subBytes, 0, input, 16, subBytes.Length);
+            Array.Copy(printBytes, 0, input, 16 + subBytes.Length + 2, printBytes.Length);
+
+            bool success = false;
+            try {
+                using (SafeFileHandle handle = OpenReparse(linkPath, GENERIC_WRITE)) {
+                    int returned;
+                    if (!DeviceIoControl(handle, FSCTL_SET_REPARSE_POINT, input, input.Length, null, 0, out returned, IntPtr.Zero)) {
+                        throw new IOException("Junction konnte nicht erstellt werden: " + linkPath,
+                            new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()));
+                    }
+                    success = true;
+                }
+            } finally {
+                if (!success) { try { Directory.Delete(linkPath, false); } catch {} }
+            }
+        }
+
+        public static void DeleteJunction(string linkPath) {
+            using (SafeFileHandle handle = OpenReparse(linkPath, GENERIC_WRITE)) {
+                byte[] input = new byte[8];
+                Array.Copy(BitConverter.GetBytes(IO_REPARSE_TAG_MOUNT_POINT), 0, input, 0, 4);
+                Array.Copy(BitConverter.GetBytes((ushort)0), 0, input, 4, 2);
+                Array.Copy(BitConverter.GetBytes((ushort)0), 0, input, 6, 2);
+                int returned;
+                if (!DeviceIoControl(handle, FSCTL_DELETE_REPARSE_POINT, input, input.Length, null, 0, out returned, IntPtr.Zero)) {
+                    throw new IOException("Junction konnte nicht entfernt werden: " + linkPath,
+                        new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()));
+                }
+            }
+            Directory.Delete(linkPath, false);
+        }
+    }
+}
+'@
+}
+
+# --- Dateibaum, Kopie & SHA-256 ---
+function Get-DirectorySizeFast {
+    param([string]$Root)
+    [long]$total = 0
+    [int]$count = 0
+    $queue = New-Object 'System.Collections.Generic.Queue[string]'
+    $queue.Enqueue($Root)
+    while ($queue.Count -gt 0) {
+        $curr = $queue.Dequeue()
+        try {
+            foreach ($item in [System.IO.DirectoryInfo]::new($curr).GetFileSystemInfos()) {
+                if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                if (($item.Attributes -band [System.IO.FileAttributes]::Directory) -ne 0) {
+                    $queue.Enqueue($item.FullName)
+                } else {
+                    $total += ([System.IO.FileInfo]$item).Length
+                    $count++
+                }
+            }
+        } catch {}
+    }
+    return [pscustomobject]@{ Bytes = $total; Files = $count }
+}
+
+function Get-TreeManifest {
+    param([Parameter(Mandatory = $true)][string]$Root, [switch]$ExcludeRootMetadata)
+    $rootFull = Normalize-Path $Root
+    if (-not [System.IO.Directory]::Exists($rootFull)) { throw "Ordner nicht gefunden: $rootFull" }
+
+    $files = New-Object 'System.Collections.Generic.List[object]'
+    $directories = New-Object 'System.Collections.Generic.List[object]'
+    $queue = New-Object 'System.Collections.Generic.Queue[string]'
+    $queue.Enqueue($rootFull)
+    [long]$totalBytes = 0
+
+    while ($queue.Count -gt 0) {
+        $current = $queue.Dequeue()
+        foreach ($item in [System.IO.DirectoryInfo]::new($current).GetFileSystemInfos()) {
+            $attrs = $item.Attributes
+            if (($attrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "Verschachtelter Reparse Point gefunden (Abbruch aus Sicherheitsgründen): $($item.FullName)"
+            }
+            $relative = $item.FullName.Substring($rootFull.Length).TrimStart([char]'\')
+            if ($ExcludeRootMetadata -and $relative -and -not $relative.Contains('\') -and
+                [string]::Equals($relative, $MetadataFileName, [System.StringComparison]::OrdinalIgnoreCase)) {
+                continue
+            }
+            if (($attrs -band [System.IO.FileAttributes]::Directory) -ne 0) {
+                $directories.Add([pscustomobject]@{
+                    RelativePath = $relative; CreationTimeUtc = $item.CreationTimeUtc; LastWriteTimeUtc = $item.LastWriteTimeUtc; Attributes = $attrs
+                })
+                $queue.Enqueue($item.FullName)
+            } else {
+                $fi = [System.IO.FileInfo]$item
+                $files.Add([pscustomobject]@{
+                    RelativePath = $relative; Length = [long]$fi.Length; CreationTimeUtc = $fi.CreationTimeUtc; LastWriteTimeUtc = $fi.LastWriteTimeUtc; Attributes = $attrs
+                })
+                $totalBytes += [long]$fi.Length
+            }
+        }
+    }
+    return [pscustomobject]@{ Root = $rootFull; Files = $files.ToArray(); Directories = $directories.ToArray(); TotalBytes = $totalBytes; FileCount = $files.Count }
+}
+
+function Test-DriveFreeSpace {
+    param([string]$TargetPath, [long]$RequiredBytes)
+    $root = [System.IO.Path]::GetPathRoot((Normalize-Path $TargetPath))
+    $drive = New-Object System.IO.DriveInfo($root)
+    if (-not $drive.IsReady) { throw "Ziellaufwerk '$root' ist nicht bereit." }
+    # 5 % Sicherheitsreserve (mind. 50 MB)
+    [long]$needed = $RequiredBytes + [Math]::Max([long](50MB), [long]($RequiredBytes * 0.05))
+    if ($drive.AvailableFreeSpace -lt $needed) {
+        throw "Zu wenig freier Speicher auf '$root': Benötigt ca. $(Format-Bytes $needed), verfügbar $(Format-Bytes $drive.AvailableFreeSpace)."
+    }
+}
+
+function Copy-TreeContents {
+    param([string]$FromRoot, [string]$ToRoot, $Manifest, [string]$Label = 'Kopiere')
+    if (-not [System.IO.Directory]::Exists($ToRoot)) { [void][System.IO.Directory]::CreateDirectory($ToRoot) }
+    foreach ($d in ($Manifest.Directories | Sort-Object { $_.RelativePath.Length })) {
+        $dest = Join-Path $ToRoot $d.RelativePath
+        if (-not [System.IO.Directory]::Exists($dest)) { [void][System.IO.Directory]::CreateDirectory($dest) }
+    }
+
+    [long]$copied = 0
+    [long]$total = [Math]::Max([long]1, [long]$Manifest.TotalBytes)
+    $buffer = New-Object byte[] (1024 * 1024)
+    $lastPct = -1
+
+    foreach ($file in $Manifest.Files) {
+        $src = Join-Path $FromRoot $file.RelativePath
+        $dst = Join-Path $ToRoot $file.RelativePath
+        $parent = [System.IO.Path]::GetDirectoryName($dst)
+        if (-not [System.IO.Directory]::Exists($parent)) { [void][System.IO.Directory]::CreateDirectory($parent) }
+
+        $inStream = $null; $outStream = $null
+        try {
+            $inStream = [System.IO.File]::Open($src, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+            $outStream = [System.IO.File]::Open($dst, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+            while (($read = $inStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                $outStream.Write($buffer, 0, $read)
+                $copied += [long]$read
+                $pct = [int][Math]::Min(100, [Math]::Round(($copied * 100.0) / $total))
+                if ($pct -ne $lastPct) {
+                    $lastPct = $pct
+                    Send-Progress $pct "$Label ($pct%): $($file.RelativePath)"
+                }
+            }
+            $outStream.Flush()
+        } finally {
+            if ($null -ne $outStream) { $outStream.Dispose() }
+            if ($null -ne $inStream) { $inStream.Dispose() }
+        }
+        [System.IO.File]::SetCreationTimeUtc($dst, $file.CreationTimeUtc)
+        [System.IO.File]::SetLastWriteTimeUtc($dst, $file.LastWriteTimeUtc)
+        $mask = [System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden -bor
+                [System.IO.FileAttributes]::System -bor [System.IO.FileAttributes]::Archive -bor
+                [System.IO.FileAttributes]::NotContentIndexed -bor [System.IO.FileAttributes]::Temporary
+        $pres = $file.Attributes -band $mask
+        if ($pres -eq 0) { $pres = [System.IO.FileAttributes]::Normal }
+        [System.IO.File]::SetAttributes($dst, $pres)
+    }
+
+    foreach ($d in ($Manifest.Directories | Sort-Object { $_.RelativePath.Length } -Descending)) {
+        $dd = Join-Path $ToRoot $d.RelativePath
+        [System.IO.Directory]::SetCreationTimeUtc($dd, $d.CreationTimeUtc)
+        [System.IO.Directory]::SetLastWriteTimeUtc($dd, $d.LastWriteTimeUtc)
+    }
+}
+
+function Assert-TreesEqual {
+    param([string]$LeftRoot, [string]$RightRoot, [string]$Label = 'Prüfe SHA-256', [switch]$ExcludeLeftRootMetadata)
+    $left = Get-TreeManifest -Root $LeftRoot -ExcludeRootMetadata:$ExcludeLeftRootMetadata
+    $right = Get-TreeManifest -Root $RightRoot -ExcludeRootMetadata
+    if ($left.Files.Count -ne $right.Files.Count) { throw "Prüfung fehlgeschlagen: unterschiedliche Dateianzahl." }
+    if ($left.Directories.Count -ne $right.Directories.Count) { throw "Prüfung fehlgeschlagen: unterschiedliche Ordnerstruktur." }
+
+    $rightMap = @{}
+    foreach ($f in $right.Files) { $rightMap[$f.RelativePath] = $f }
+    foreach ($f in $left.Files) {
+        if (-not $rightMap.ContainsKey($f.RelativePath)) { throw "Datei fehlt im Ziel: $($f.RelativePath)" }
+        if ([long]$f.Length -ne [long]$rightMap[$f.RelativePath].Length) { throw "Dateigröße abweichend: $($f.RelativePath)" }
+    }
+
+    [long]$total = [Math]::Max([long]1, [long]$left.TotalBytes)
+    [long]$checked = 0
+    $lastPct = -1
+    foreach ($f in $left.Files) {
+        $h1 = (Get-FileHash -LiteralPath (Join-Path $LeftRoot $f.RelativePath) -Algorithm SHA256).Hash
+        $h2 = (Get-FileHash -LiteralPath (Join-Path $RightRoot $f.RelativePath) -Algorithm SHA256).Hash
+        if ($h1 -ne $h2) { throw "SHA-256-Prüfung fehlgeschlagen: $($f.RelativePath)" }
+        $checked += [long]$f.Length
+        $pct = [int][Math]::Min(100, [Math]::Round(($checked * 100.0) / $total))
+        if ($pct -ne $lastPct) {
+            $lastPct = $pct
+            Send-Progress $pct "$Label ($pct%): $($f.RelativePath)"
+        }
+    }
+}
+
+function Test-DirectoryRenameAvailability {
+    param([string]$Path)
+    $full = Normalize-Path $Path
+    $parent = [System.IO.Path]::GetDirectoryName($full)
+    $probe = Join-Path $parent ('.Datengrab-Pruefung-' + [Guid]::NewGuid().ToString('N'))
+    $moved = $false
+    try {
+        [System.IO.Directory]::Move($full, $probe)
+        $moved = $true
+        [System.IO.Directory]::Move($probe, $full)
+        $moved = $false
+    } catch {
+        $err = $_.Exception.Message
+        if ($moved -and [System.IO.Directory]::Exists($probe) -and -not [System.IO.Directory]::Exists($full)) {
+            try { [System.IO.Directory]::Move($probe, $full) } catch {
+                throw "KRITISCH: Ordner konnte nach Vorabprüfung nicht zurückbenannt werden. Liegt unter: $probe"
+            }
+        }
+        throw "Ordner '$full' ist gesperrt (z. B. offenes GIMP/Programm). Keine Daten verändert. ($err)"
+    }
+}
+
+function Move-DirectoryToArchive {
+    param([string]$Path)
+    $source = Normalize-Path $Path
+    $sourceRootFull = Normalize-Path $SourceRoot
+    $targetRootFull = Normalize-Path $TargetRoot
+
+    if (-not (Test-IsDescendantPath $source $sourceRootFull)) {
+        throw "Nur Ordner unterhalb von '$sourceRootFull' dürfen archiviert werden: $source"
+    }
+    if (-not [System.IO.Directory]::Exists($source)) { throw "Ordner existiert nicht: $source" }
+    $info = Get-Item -LiteralPath $source -Force
+    if (($info.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Ordner ist bereits eine Junction: $source"
+    }
+
+    Send-Log "Vorabprüfung für: $source" 'info'
+    Test-DirectoryRenameAvailability -Path $source
+    $manifest = Get-TreeManifest -Root $source
+    Test-DriveFreeSpace -TargetPath $targetRootFull -RequiredBytes $manifest.TotalBytes
+
+    $target = Get-TargetPathForSource $source
+    if ([System.IO.Directory]::Exists($target) -or [System.IO.File]::Exists($target)) {
+        throw "Archivziel existiert bereits und wird nicht überschrieben: $target"
+    }
+
+    Send-Log "Archiviere '$source' ($($manifest.FileCount) Dateien, $(Format-Bytes $manifest.TotalBytes)) -> $target" 'info'
+    [void][System.IO.Directory]::CreateDirectory($targetRootFull)
+    [void][System.IO.Directory]::CreateDirectory($target)
+
+    $createdUtc = [DateTime]::UtcNow.ToString('o')
+    $backup = Join-Path ([System.IO.Path]::GetDirectoryName($source)) ('.Datengrab-original-' + [Guid]::NewGuid().ToString('N'))
+    $linkCreated = $false
+    $active = $false
+
+    try {
+        Write-Metadata -TargetPath $target -SourcePath $source -Status 'Preparing' -CreatedUtc $createdUtc
+        Copy-TreeContents -FromRoot $source -ToRoot $target -Manifest $manifest -Label 'Kopiere ins Archiv'
+        Write-Metadata -TargetPath $target -SourcePath $source -Status 'Copied' -CreatedUtc $createdUtc
+        Assert-TreesEqual -LeftRoot $source -RightRoot $target -Label 'Prüfe SHA-256'
+
+        Send-Progress -1 'Schalte auf Junction um…'
+        [System.IO.Directory]::Move($source, $backup)
+        try {
+            Assert-TreesEqual -LeftRoot $backup -RightRoot $target -Label 'Letzte SHA-256-Prüfung'
+            [Datengrab.Reparse]::CreateJunction($source, $target)
+            $linkCreated = $true
+            $actual = [Datengrab.Reparse]::GetMountPointTarget($source)
+            if (-not (Test-PathEqual $actual $target)) { throw "Junction zeigt unerwartet auf '$actual'." }
+            Write-Metadata -TargetPath $target -SourcePath $source -Status 'Active' -CreatedUtc $createdUtc
+            $active = $true
+        } catch {
+            $inner = $_
+            if ($linkCreated -and [System.IO.Directory]::Exists($source)) {
+                try { [Datengrab.Reparse]::DeleteJunction($source) } catch {}
+            }
+            if ([System.IO.Directory]::Exists($backup) -and -not [System.IO.Directory]::Exists($source)) {
+                try { [System.IO.Directory]::Move($backup, $source) } catch {}
+            }
+            try { Write-Metadata -TargetPath $target -SourcePath $source -Status 'Error' -CreatedUtc $createdUtc } catch {}
+            throw $inner
+        }
+
+        if ($active -and [System.IO.Directory]::Exists($backup)) {
+            try { Remove-Item -LiteralPath $backup -Recurse -Force } catch {
+                Send-Log "Junction aktiv, aber Backup konnte nicht gelöscht werden: $backup" 'warn'
+            }
+        }
+        Send-Log "Erfolgreich ausgelagert: $source -> $target" 'ok'
+    } catch {
+        if (-not $active -and [System.IO.Directory]::Exists($target)) {
+            try { Write-Metadata -TargetPath $target -SourcePath $source -Status 'Error' -CreatedUtc $createdUtc } catch {}
+        }
+        throw
+    }
+}
+
+function Restore-DirectoryFromArchive {
+    param([string]$Path)
+    $source = Normalize-Path $Path
+    $target = Get-TargetPathForSource $source
+
+    if (-not (Test-IsDescendantPath $source $SourceRoot)) {
+        throw "Junction liegt außerhalb von '$SourceRoot': $source"
+    }
+    if (-not [System.IO.Directory]::Exists($target)) { throw "Archivziel fehlt: $target" }
+    $meta = Read-Metadata $target
+    if (-not (Test-PathEqual $meta['SourcePath'] $source) -or -not (Test-PathEqual $meta['TargetPath'] $target)) {
+        throw "Metadaten passen nicht zu '$source'."
+    }
+    if ($meta['Status'] -notin @('Active', 'Restoring')) {
+        throw "Archivstatus ist '$($meta['Status'])' statt 'Active'."
+    }
+    $actual = [Datengrab.Reparse]::GetMountPointTarget($source)
+    if (-not (Test-PathEqual $actual $target)) { throw "Junction zeigt auf '$actual' statt '$target'." }
+
+    $manifest = Get-TreeManifest -Root $target -ExcludeRootMetadata
+    Test-DriveFreeSpace -TargetPath $SourceRoot -RequiredBytes $manifest.TotalBytes
+
+    Send-Log "Stelle wieder her: $source ($($manifest.FileCount) Dateien, $(Format-Bytes $manifest.TotalBytes))" 'info'
+    $staging = Join-Path ([System.IO.Path]::GetDirectoryName($source)) ('.Datengrab-restore-' + [Guid]::NewGuid().ToString('N'))
+    $createdUtc = if ($meta.ContainsKey('CreatedUtc')) { $meta['CreatedUtc'] } else { '' }
+    $restored = $false
+
+    try {
+        Write-Metadata -TargetPath $target -SourcePath $source -Status 'Restoring' -CreatedUtc $createdUtc
+        [void][System.IO.Directory]::CreateDirectory($staging)
+        Copy-TreeContents -FromRoot $target -ToRoot $staging -Manifest $manifest -Label 'Kopiere zurück'
+        Assert-TreesEqual -LeftRoot $target -RightRoot $staging -Label 'Prüfe Rückkopie (SHA-256)' -ExcludeLeftRootMetadata
+
+        [Datengrab.Reparse]::DeleteJunction($source)
+        try {
+            [System.IO.Directory]::Move($staging, $source)
+            $restored = $true
+        } catch {
+            $moveErr = $_
+            if (-not [System.IO.Directory]::Exists($source)) {
+                try { [Datengrab.Reparse]::CreateJunction($source, $target) } catch {}
+                try { Write-Metadata -TargetPath $target -SourcePath $source -Status 'Active' -CreatedUtc $createdUtc } catch {}
+            }
+            throw $moveErr
+        }
+
+        Assert-TreesEqual -LeftRoot $source -RightRoot $target -Label 'Abschlussprüfung (SHA-256)'
+        Write-Metadata -TargetPath $target -SourcePath $source -Status 'Restored' -CreatedUtc $createdUtc
+        Remove-Item -LiteralPath $target -Recurse -Force
+        Send-Log "Wiederhergestellt auf schneller Platte: $source" 'ok'
+    } catch {
+        if (-not $restored -and [System.IO.Directory]::Exists($source)) {
+            try {
+                if (Test-PathEqual ([Datengrab.Reparse]::GetMountPointTarget($source)) $target) {
+                    Write-Metadata -TargetPath $target -SourcePath $source -Status 'Active' -CreatedUtc $createdUtc
+                }
+            } catch {}
+        }
+        throw
+    }
+}
+
+# --- Statistik & Übersicht ---
+function Show-Overview {
+    param([string]$WorkingDir)
+    Send-Progress -1 'Lade Speicherplatz- und Datengrab-Statistik…'
+
+    $stats = New-Object 'System.Collections.Generic.List[object]'
+
+    # 1. Laufwerk C:\ (Quelle)
+    try {
+        $srcDriveRoot = [System.IO.Path]::GetPathRoot((Normalize-Path $SourceRoot))
+        $dSrc = New-Object System.IO.DriveInfo($srcDriveRoot)
+        if ($dSrc.IsReady) {
+            $pctFree = [Math]::Round(($dSrc.AvailableFreeSpace * 100.0) / $dSrc.TotalSize, 1)
+            $tone = if ($pctFree -lt 15) { 'danger' } elseif ($pctFree -lt 25) { 'warn' } else { 'ok' }
+            $stats.Add(@{
+                label = "Frei auf $srcDriveRoot"
+                value = Format-Bytes $dSrc.AvailableFreeSpace
+                sub   = "$pctFree% von $(Format-Bytes $dSrc.TotalSize)"
+                tone  = $tone
+            })
+        }
+    } catch {}
+
+    # 2. Ziellaufwerk (große Platte)
+    try {
+        $tgtDriveRoot = [System.IO.Path]::GetPathRoot((Normalize-Path $TargetRoot))
+        $dTgt = New-Object System.IO.DriveInfo($tgtDriveRoot)
+        if ($dTgt.IsReady) {
+            $pctFree = [Math]::Round(($dTgt.AvailableFreeSpace * 100.0) / $dTgt.TotalSize, 1)
+            $tone = if ($pctFree -lt 10) { 'danger' } elseif ($pctFree -lt 20) { 'warn' } else { 'normal' }
+            $stats.Add(@{
+                label = "Frei auf $tgtDriveRoot"
+                value = Format-Bytes $dTgt.AvailableFreeSpace
+                sub   = "$pctFree% von $(Format-Bytes $dTgt.TotalSize)"
+                tone  = $tone
+            })
+        } else {
+            $stats.Add(@{ label = "Laufwerk $tgtDriveRoot"; value = 'Nicht bereit'; sub = $TargetRoot; tone = 'warn' })
+        }
+    } catch {
+        $stats.Add(@{ label = 'Große Platte'; value = 'Nicht verbunden'; sub = $TargetRoot; tone = 'warn' })
+    }
+
+    # 3. Ausgelagerte Archive scannen
+    $rows = New-Object 'System.Collections.Generic.List[object]'
+    [long]$totalArchivedBytes = 0
+    [int]$activeCount = 0
+
+    if ([System.IO.Directory]::Exists($TargetRoot)) {
+        foreach ($dir in (Get-ChildItem -LiteralPath $TargetRoot -Directory -ErrorAction SilentlyContinue | Sort-Object Name)) {
+            $metaPath = Get-MetadataPath $dir.FullName
+            if (-not [System.IO.File]::Exists($metaPath)) { continue }
+            try {
+                $meta = Read-Metadata $dir.FullName
+                $sz = Get-DirectorySizeFast -Root $dir.FullName
+                $status = [string]$meta['Status']
+                if ($status -eq 'Active') {
+                    $activeCount++
+                    $totalArchivedBytes += $sz.Bytes
+                }
+                $rows.Add(@{
+                    Path      = [string]$meta['SourcePath']
+                    Name      = [System.IO.Path]::GetFileName([string]$meta['SourcePath'])
+                    Status    = $status
+                    SizeText  = Format-Bytes $sz.Bytes
+                    FileCount = [string]$sz.Files
+                    Archive   = $dir.FullName
+                    _checked  = $false
+                })
+            } catch {}
+        }
+    }
+
+    $stats.Add(@{
+        label = 'Im Datengrab ausgelagert'
+        value = Format-Bytes $totalArchivedBytes
+        sub   = "$activeCount aktive(r) Ordner"
+        tone  = 'normal'
+    })
+
+    # 4. Status des aktuellen Arbeitsverzeichnisses
+    $curStatus = 'Außerhalb Quellstamm'
+    $curTone = 'normal'
+    if ([System.IO.Directory]::Exists($WorkingDir)) {
+        $it = Get-Item -LiteralPath $WorkingDir -Force
+        if (($it.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            $curStatus = 'Ausgelagert (Junction)'
+            $curTone = 'ok'
+        } elseif (Test-IsDescendantPath $WorkingDir $SourceRoot) {
+            $curStatus = 'Lokal (kann ausgelagert werden)'
+            $curTone = 'normal'
+        }
+    }
+    $stats.Add(@{
+        label = 'Aktueller Ordner'
+        value = [System.IO.Path]::GetFileName((Normalize-Path $WorkingDir))
+        sub   = $curStatus
+        tone  = $curTone
+    })
+
+    Send-Event @{ type = 'stats'; items = $stats.ToArray() }
+    Send-Event @{
+        type       = 'table'
+        selectable = $true
+        keyField   = 'Path'
+        columns    = @(
+            @{ field = 'Name';      header = 'Projektordner'; width = 200 }
+            @{ field = 'Status';    header = 'Status';        width = 90 }
+            @{ field = 'SizeText';  header = 'Größe';         width = 95 }
+            @{ field = 'FileCount'; header = 'Dateien';       width = 75 }
+            @{ field = 'Path';      header = 'Originalpfad';  width = 0 }
+        )
+        rows       = $rows.ToArray()
+    }
+    Send-Progress 100 "Übersicht geladen ($activeCount aktive Archive, $(Format-Bytes $totalArchivedBytes) ausgelagert)."
+}
+
+# --- Große Dateien suchen & nach Ordner gruppieren ---
+function Invoke-ScanLargeFiles {
+    param([string]$WorkingDir, [double]$ThresholdMB)
+    if ($ThresholdMB -le 0) { $ThresholdMB = 100 }
+    [long]$minBytes = [long]($ThresholdMB * 1MB)
+    $root = Normalize-Path $WorkingDir
+
+    Send-Progress -1 "Suche Dateien >= $ThresholdMB MB in $root…"
+    Send-Log "Starte Suche nach Dateien >= $ThresholdMB MB in '$root' (bestehende Junctions werden übersprungen)." 'info'
+
+    $folderMap = @{}
+    $queue = New-Object 'System.Collections.Generic.Queue[string]'
+    $queue.Enqueue($root)
+    [int]$scannedFiles = 0
+    [int]$matchedFiles = 0
+
+    while ($queue.Count -gt 0) {
+        $curr = $queue.Dequeue()
+        try {
+            foreach ($item in [System.IO.DirectoryInfo]::new($curr).GetFileSystemInfos()) {
+                if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                if (($item.Attributes -band [System.IO.FileAttributes]::Directory) -ne 0) {
+                    $queue.Enqueue($item.FullName)
+                } else {
+                    $scannedFiles++
+                    $fi = [System.IO.FileInfo]$item
+                    if ($fi.Length -ge $minBytes) {
+                        $matchedFiles++
+                        $dirPath = $fi.DirectoryName
+                        if (-not $folderMap.ContainsKey($dirPath)) {
+                            $folderMap[$dirPath] = [pscustomobject]@{
+                                Path        = $dirPath
+                                LargeCount  = 0
+                                LargeBytes  = [long]0
+                                BiggestName = ''
+                                BiggestSize = [long]0
+                            }
+                        }
+                        $entry = $folderMap[$dirPath]
+                        $entry.LargeCount++
+                        $entry.LargeBytes += $fi.Length
+                        if ($fi.Length -gt $entry.BiggestSize) {
+                            $entry.BiggestSize = $fi.Length
+                            $entry.BiggestName = $fi.Name
+                        }
+                    }
+                }
+            }
+        } catch {}
+    }
+
+    $rows = New-Object 'System.Collections.Generic.List[object]'
+    $sorted = $folderMap.Values | Sort-Object LargeBytes -Descending
+    foreach ($e in $sorted) {
+        $fullSize = Get-DirectorySizeFast -Root $e.Path
+        $canArchive = Test-IsDescendantPath $e.Path $SourceRoot
+        $rows.Add(@{
+            Path        = $e.Path
+            FolderName  = [System.IO.Path]::GetFileName($e.Path)
+            LargeCount  = [string]$e.LargeCount
+            BiggestFile = "$($e.BiggestName) ($(Format-Bytes $e.BiggestSize))"
+            TotalSize   = Format-Bytes $fullSize.Bytes
+            Eligible    = if ($canArchive) { 'Ja' } else { 'Außerhalb Quellstamm' }
+            _checked    = $canArchive
+        })
+    }
+
+    Send-Event @{
+        type       = 'table'
+        selectable = $true
+        keyField   = 'Path'
+        columns    = @(
+            @{ field = 'FolderName';  header = 'Ordner';           width = 180 }
+            @{ field = 'LargeCount';  header = 'Große Dat.';       width = 80 }
+            @{ field = 'TotalSize';   header = 'Ordnergröße';      width = 100 }
+            @{ field = 'BiggestFile'; header = 'Größte Datei';     width = 240 }
+            @{ field = 'Eligible';    header = 'Archivierbar';     width = 110 }
+            @{ field = 'Path';        header = 'Pfad';             width = 0 }
+        )
+        rows       = $rows.ToArray()
+    }
+    Send-Log "Suche fertig: $matchedFiles große Datei(en) in $($rows.Count) Ordner(n) gefunden ($scannedFiles Dateien geprüft)." 'ok'
+    Send-Progress 100 "$matchedFiles große Datei(en) in $($rows.Count) Ordner(n) gefunden."
+}
+
+# --- Hauptablauf ---
+try {
+    $ctx = [System.IO.File]::ReadAllText($ContextFile, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+    $action = [string]$ctx.action
+    $workingDir = [string]$ctx.workingDir
+
+    switch ($action) {
+        'Overview' {
+            Show-Overview -WorkingDir $workingDir
+        }
+        'ScanLargeFiles' {
+            $mb = 100
+            if ($ctx.params -and $ctx.params.PSObject.Properties['thresholdMB']) {
+                $mb = [double]$ctx.params.thresholdMB
+            }
+            Invoke-ScanLargeFiles -WorkingDir $workingDir -ThresholdMB $mb
+        }
+        'ArchiveCurrent' {
+            Initialize-NativeJunctionSupport
+            Move-DirectoryToArchive -Path $workingDir
+            Send-Event @{ type = 'refresh' }
+            Send-Event @{ type = 'message'; level = 'info'; title = 'Datengrab'; text = "Ordner erfolgreich ausgelagert:`n$workingDir" }
+        }
+        'RestoreCurrent' {
+            Initialize-NativeJunctionSupport
+            Restore-DirectoryFromArchive -Path $workingDir
+            Send-Event @{ type = 'refresh' }
+            Send-Event @{ type = 'message'; level = 'info'; title = 'Datengrab'; text = "Ordner erfolgreich auf die schnelle Platte zurückgeholt:`n$workingDir" }
+        }
+        'BatchArchive' {
+            Initialize-NativeJunctionSupport
+            $paths = @($ctx.selectedItems | ForEach-Object { [string]$_.key } | Where-Object { $_ } | Select-Object -Unique)
+            # Verschachtelte Unterordner herausfiltern, falls deren Elternordner ebenfalls gewählt wurde
+            $sorted = $paths | Sort-Object { (Normalize-Path $_).Length }
+            $filtered = New-Object 'System.Collections.Generic.List[string]'
+            foreach ($p in $sorted) {
+                $covered = $false
+                foreach ($kept in $filtered) {
+                    if (Test-IsDescendantPath $p $kept) { $covered = $true; break }
+                }
+                if (-not $covered) { $filtered.Add($p) }
+            }
+
+            $ok = 0; $err = 0
+            foreach ($p in $filtered) {
+                try {
+                    Move-DirectoryToArchive -Path $p
+                    $ok++
+                } catch {
+                    $err++
+                    Send-Log "Fehler bei '$p': $($_.Exception.Message)" 'error'
+                }
+            }
+            Send-Event @{ type = 'refresh' }
+            Send-Event @{ type = 'message'; level = $(if ($err -gt 0) { 'warn' } else { 'info' }); title = 'Datengrab – Batch'; text = "Batch abgeschlossen.`nErfolgreich ausgelagert: $ok`nFehler: $err" }
+        }
+        'BatchRestore' {
+            Initialize-NativeJunctionSupport
+            $paths = @($ctx.selectedItems | ForEach-Object { [string]$_.key } | Where-Object { $_ } | Select-Object -Unique)
+            $ok = 0; $err = 0
+            foreach ($p in $paths) {
+                try {
+                    Restore-DirectoryFromArchive -Path $p
+                    $ok++
+                } catch {
+                    $err++
+                    Send-Log "Fehler bei '$p': $($_.Exception.Message)" 'error'
+                }
+            }
+            Send-Event @{ type = 'refresh' }
+            Send-Event @{ type = 'message'; level = $(if ($err -gt 0) { 'warn' } else { 'info' }); title = 'Datengrab – Batch'; text = "Wiederherstellung abgeschlossen.`nErfolgreich zurückgeholt: $ok`nFehler: $err" }
+        }
+        default {
+            throw "Unbekannte Aktion: $action"
+        }
+    }
+} catch {
+    Send-Log $_.Exception.Message 'error'
+    Send-Event @{ type = 'message'; level = 'error'; title = 'Datengrab – Fehler'; text = $_.Exception.Message }
+    exit 1
+}

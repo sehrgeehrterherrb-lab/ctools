@@ -1,0 +1,1192 @@
+﻿#requires -Version 5.1
+<#
+ctools - Modulare WPF-Oberfläche mit Ribbon-Reitern, Plugin-API und Git-Updater.
+Start:
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File ctools.ps1 [Ordnerpfad]
+#>
+
+[CmdletBinding()]
+param(
+    [Parameter(Position = 0)]
+    [string]$TargetPath = ''
+)
+
+$ErrorActionPreference = 'Stop'
+
+# Sicherstellen, dass WPF im STA-Modus läuft (falls direkt ohne -STA gestartet)
+if ([System.Threading.Thread]::CurrentThread.ApartmentState -ne [System.Threading.ApartmentState]::STA) {
+    $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $argsList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"")
+    if (-not [string]::IsNullOrWhiteSpace($TargetPath)) {
+        $argsList += "`"$TargetPath`""
+    }
+    Start-Process -FilePath $psExe -ArgumentList ($argsList -join ' ')
+    exit 0
+}
+
+Add-Type -AssemblyName PresentationFramework
+Add-Type -AssemblyName PresentationCore
+Add-Type -AssemblyName WindowsBase
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Data
+
+# Thread-sicherer Hintergrund-Prozess-Runner in C# (vermeidet PS5.1-Runspace-Probleme bei Async-Events)
+if (-not ('Ctools.ProcessRunner' -as [type])) {
+    Add-Type -Language CSharp -TypeDefinition @'
+using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Text;
+
+namespace Ctools {
+    public sealed class ProcessRunner : IDisposable {
+        private Process _proc;
+        private readonly ConcurrentQueue<string> _stdout = new ConcurrentQueue<string>();
+        private readonly ConcurrentQueue<string> _stderr = new ConcurrentQueue<string>();
+        private volatile bool _exited = false;
+        private int _exitCode = 0;
+
+        public bool IsRunning { get { return _proc != null && !_exited; } }
+        public int ExitCode { get { return _exitCode; } }
+
+        public void Start(string fileName, string arguments, string workingDirectory) {
+            var psi = new ProcessStartInfo {
+                FileName = fileName,
+                Arguments = arguments,
+                WorkingDirectory = string.IsNullOrEmpty(workingDirectory) ? Environment.CurrentDirectory : workingDirectory,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+            _proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
+            _proc.OutputDataReceived += (s, e) => { if (e.Data != null) _stdout.Enqueue(e.Data); };
+            _proc.ErrorDataReceived += (s, e) => { if (e.Data != null) _stderr.Enqueue(e.Data); };
+            _proc.Exited += (s, e) => {
+                try { _exitCode = _proc.ExitCode; } catch { _exitCode = -1; }
+                _exited = true;
+            };
+            _proc.Start();
+            _proc.BeginOutputReadLine();
+            _proc.BeginErrorReadLine();
+        }
+
+        public bool TryDequeueStdout(out string line) { return _stdout.TryDequeue(out line); }
+        public bool TryDequeueStderr(out string line) { return _stderr.TryDequeue(out line); }
+
+        public void Kill() {
+            try {
+                if (_proc != null && !_proc.HasExited) {
+                    _proc.Kill();
+                }
+            } catch {}
+            _exited = true;
+        }
+
+        public void Dispose() {
+            try { if (_proc != null) _proc.Dispose(); } catch {}
+            _proc = null;
+        }
+    }
+}
+'@
+}
+
+$script:AppRoot = $PSScriptRoot
+$script:ToolsRoot = Join-Path $script:AppRoot 'tools'
+$script:PowerShellExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+
+# Arbeitsverzeichnis bestimmen (bei Datei -> Elternordner)
+function Resolve-InitialWorkingDir {
+    param([string]$InputPath)
+    if (-not [string]::IsNullOrWhiteSpace($InputPath)) {
+        try {
+            $full = [System.IO.Path]::GetFullPath($InputPath.Trim('"'))
+            if ([System.IO.Directory]::Exists($full)) { return $full }
+            if ([System.IO.File]::Exists($full)) { return [System.IO.Path]::GetDirectoryName($full) }
+        } catch {}
+    }
+    $desktop = [Environment]::GetFolderPath('Desktop')
+    if ([System.IO.Directory]::Exists($desktop)) { return $desktop }
+    return $script:AppRoot
+}
+
+function Get-AppVersionInfo {
+    $verFile = Join-Path $script:AppRoot 'VERSION'
+    $ver = '0.0.0'
+    if ([System.IO.File]::Exists($verFile)) {
+        $raw = ([System.IO.File]::ReadAllText($verFile, [System.Text.Encoding]::UTF8)).Trim()
+        if (-not [string]::IsNullOrWhiteSpace($raw)) { $ver = $raw }
+    }
+    $commit = ''
+    $isGit = [System.IO.Directory]::Exists((Join-Path $script:AppRoot '.git'))
+    if ($isGit -and (Get-Command 'git' -ErrorAction SilentlyContinue)) {
+        try {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = 'git'
+            $psi.Arguments = 'rev-parse --short HEAD'
+            $psi.WorkingDirectory = $script:AppRoot
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.RedirectStandardOutput = $true
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $out = $p.StandardOutput.ReadToEnd().Trim()
+            $p.WaitForExit(2000) | Out-Null
+            if ($p.ExitCode -eq 0 -and $out) { $commit = $out }
+        } catch {}
+    }
+    return [pscustomobject]@{
+        Version = $ver
+        Commit  = $commit
+        IsGit   = $isGit
+        Display = if ($commit) { "v$ver ($commit)" } else { "v$ver" }
+    }
+}
+
+function Invoke-GitSync {
+    param([string]$Arguments)
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = 'git'
+    $psi.Arguments = $Arguments
+    $psi.WorkingDirectory = $script:AppRoot
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $stdout = $p.StandardOutput.ReadToEnd()
+    $stderr = $p.StandardError.ReadToEnd()
+    $p.WaitForExit()
+    return [pscustomobject]@{
+        ExitCode = $p.ExitCode
+        Stdout   = $stdout.Trim()
+        Stderr   = $stderr.Trim()
+    }
+}
+
+function Install-SendToShortcut {
+    $sendTo = [Environment]::GetFolderPath('SendTo')
+    $shortcutPath = Join-Path $sendTo 'Hier ctools öffnen.lnk'
+    $shell = New-Object -ComObject WScript.Shell
+    $sc = $shell.CreateShortcut($shortcutPath)
+    $sc.TargetPath = $script:PowerShellExe
+    $sc.Arguments = '-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "' + (Join-Path $script:AppRoot 'ctools.ps1') + '"'
+    $sc.WorkingDirectory = $script:AppRoot
+    $sc.Description = 'ctools für den ausgewählten Ordner öffnen'
+    $sc.IconLocation = "$env:SystemRoot\System32\shell32.dll,21"
+    $sc.Save()
+    return $shortcutPath
+}
+
+function Load-ToolManifests {
+    $list = New-Object 'System.Collections.Generic.List[object]'
+    if (-not [System.IO.Directory]::Exists($script:ToolsRoot)) { return @() }
+    $dirs = Get-ChildItem -LiteralPath $script:ToolsRoot -Directory | Sort-Object Name
+    foreach ($dir in $dirs) {
+        $manifestPath = Join-Path $dir.FullName 'tool.json'
+        if (-not [System.IO.File]::Exists($manifestPath)) { continue }
+        try {
+            $json = [System.IO.File]::ReadAllText($manifestPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+            $scriptName = if ($json.PSObject.Properties['script'] -and $json.script) { [string]$json.script } else { 'run.ps1' }
+            $list.Add([pscustomobject]@{
+                Id               = [string]$json.id
+                Title            = [string]$json.title
+                Description      = if ($json.PSObject.Properties['description']) { [string]$json.description } else { '' }
+                ToolDir          = $dir.FullName
+                ScriptPath       = Join-Path $dir.FullName $scriptName
+                OnActivateAction = if ($json.PSObject.Properties['onActivateAction']) { [string]$json.onActivateAction } else { '' }
+                Ribbon           = @($json.ribbon)
+            })
+        } catch {
+            # Fehlerhaftes Modul überspringen, später im Log anzeigen
+        }
+    }
+    return $list.ToArray()
+}
+
+$script:VersionInfo = Get-AppVersionInfo
+$script:WorkingDir = Resolve-InitialWorkingDir -InputPath $TargetPath
+$script:Tools = @(Load-ToolManifests)
+$script:ActiveTool = $null
+$script:ToolControls = @{}   # toolId -> @{ paramId = UIElement }
+$script:ToolButtons = @{}    # toolId -> List of @{ Button; Def }
+$script:CurrentTable = $null
+$script:CurrentTableKeyField = ''
+$script:CurrentTableSelectable = $false
+$script:CurrentRowsRaw = @()
+$script:Runner = $null
+$script:RunnerContextFile = $null
+$script:RunnerNeedsRefresh = $false
+$script:UpdateRunner = $null
+
+# --- XAML Definition ---
+[xml]$xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="ctools" Height="740" Width="1080" MinHeight="560" MinWidth="820"
+        WindowStartupLocation="CenterScreen" Background="#F4F6F9" FontFamily="Segoe UI">
+    <Window.Resources>
+        <Style x:Key="RibbonBtnBase" TargetType="Button">
+            <Setter Property="Padding" Value="12,6"/>
+            <Setter Property="Margin" Value="3,2"/>
+            <Setter Property="MinHeight" Value="30"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Background" Value="#FFFFFF"/>
+            <Setter Property="BorderBrush" Value="#CBD5E1"/>
+            <Setter Property="Foreground" Value="#1E293B"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="5" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Opacity" Value="0.9"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="bd" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="HeaderBtn" TargetType="Button" BasedOn="{StaticResource RibbonBtnBase}">
+            <Setter Property="Padding" Value="10,4"/>
+            <Setter Property="MinHeight" Value="26"/>
+            <Setter Property="FontSize" Value="12"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="125"/>
+        </Grid.RowDefinitions>
+
+        <!-- Zeile 0: Kopfzeile mit Arbeitsverzeichnis, Version, SendTo, Update -->
+        <Border Grid.Row="0" Background="#1E293B" Padding="12,8">
+            <DockPanel LastChildFill="True">
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,0">
+                    <TextBlock Text="ctools" Foreground="#FFFFFF" FontWeight="Bold" FontSize="16" VerticalAlignment="Center"/>
+                    <Border Background="#334155" CornerRadius="4" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                        <TextBlock x:Name="TxtVersion" Text="v0.1.0" Foreground="#CBD5E1" FontSize="11"/>
+                    </Border>
+                </StackPanel>
+
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                    <Button x:Name="BtnSendTo" Content="SendTo einrichten" Style="{StaticResource HeaderBtn}"
+                            Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569" ToolTip="Verknüpfung im Windows Senden-an-Menü anlegen"/>
+                    <Button x:Name="BtnUpdate" Content="Update prüfen" Style="{StaticResource HeaderBtn}"
+                            Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569" ToolTip="Prüft Git auf neue Versionen"/>
+                </StackPanel>
+
+                <Grid VerticalAlignment="Center">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="Ordner:" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="12"/>
+                    <TextBox x:Name="TxtWorkingDir" Grid.Column="1" VerticalContentAlignment="Center" Height="27" Padding="6,2"
+                             Background="#0F172A" Foreground="#F8FAFC" BorderBrush="#475569" FontSize="12.5"/>
+                    <Button x:Name="BtnBrowse" Grid.Column="2" Content="Durchsuchen…" Style="{StaticResource HeaderBtn}"
+                            Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569"/>
+                    <Button x:Name="BtnOpenExplorer" Grid.Column="3" Content="Explorer" Style="{StaticResource HeaderBtn}"
+                            Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569"/>
+                </Grid>
+            </DockPanel>
+        </Border>
+
+        <!-- Zeile 1: Ribbon TabControl -->
+        <Border Grid.Row="1" Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="0,0,0,1">
+            <TabControl x:Name="RibbonTabs" BorderThickness="0" Background="#FFFFFF" Margin="6,4,6,0"/>
+        </Border>
+
+        <!-- Zeile 2: Statistik-Kacheln -->
+        <WrapPanel x:Name="StatsPanel" Grid.Row="2" Margin="12,10,12,2" Visibility="Collapsed"/>
+
+        <!-- Zeile 3: Tabellen-Auswahlleiste -->
+        <DockPanel x:Name="SelectionBar" Grid.Row="3" Margin="12,6,12,2" Visibility="Collapsed">
+            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button x:Name="BtnSelectAll" Content="Alle auswählen" Style="{StaticResource HeaderBtn}" Margin="0,0,6,0"/>
+                <Button x:Name="BtnSelectNone" Content="Auswahl aufheben" Style="{StaticResource HeaderBtn}" Margin="0,0,10,0"/>
+                <TextBlock x:Name="TxtSelectionCount" Text="0 ausgewählt" VerticalAlignment="Center" Foreground="#475569" FontSize="12"/>
+            </StackPanel>
+            <TextBlock x:Name="TxtToolHint" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="#64748B" FontSize="12"/>
+        </DockPanel>
+
+        <!-- Zeile 4: Zentrale Tabelle -->
+        <Border Grid.Row="4" Margin="12,4,12,6" Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5">
+            <DataGrid x:Name="MainGrid" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
+                      IsReadOnly="False" HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                      HorizontalGridLinesBrush="#E2E8F0" RowBackground="#FFFFFF" AlternatingRowBackground="#F8FAFC"
+                      BorderThickness="0" Background="Transparent" SelectionMode="Extended"
+                      FontSize="12.5" RowHeight="28" ColumnHeaderHeight="30"/>
+        </Border>
+
+        <!-- Zeile 5: Fortschritt & Status -->
+        <Border Grid.Row="5" Margin="12,0,12,6" Padding="8,6" Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="220"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="TxtStatus" Grid.Column="0" Text="Bereit." VerticalAlignment="Center" Foreground="#334155" FontSize="12.5" TextTrimming="CharacterEllipsis"/>
+                <ProgressBar x:Name="MainProgress" Grid.Column="1" Height="16" Minimum="0" Maximum="100" Value="0" Margin="10,0,8,0" VerticalAlignment="Center"/>
+                <Button x:Name="BtnCancel" Grid.Column="2" Content="Abbrechen" Style="{StaticResource HeaderBtn}"
+                        Background="#FEE2E2" Foreground="#991B1B" BorderBrush="#FCA5A5" Visibility="Collapsed"/>
+            </Grid>
+        </Border>
+
+        <!-- Zeile 6: Kompaktes Log -->
+        <Border Grid.Row="6" Margin="12,0,12,10" Background="#0F172A" CornerRadius="5" Padding="6">
+            <TextBox x:Name="TxtLog" IsReadOnly="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                     Background="Transparent" Foreground="#E2E8F0" BorderThickness="0" FontFamily="Consolas" FontSize="11.5"
+                     TextWrapping="NoWrap"/>
+        </Border>
+    </Grid>
+</Window>
+'@
+
+$reader = New-Object System.Xml.XmlNodeReader $xaml
+$window = [Windows.Markup.XamlReader]::Load($reader)
+
+$txtVersion        = $window.FindName('TxtVersion')
+$txtWorkingDir     = $window.FindName('TxtWorkingDir')
+$btnBrowse         = $window.FindName('BtnBrowse')
+$btnOpenExplorer   = $window.FindName('BtnOpenExplorer')
+$btnSendTo         = $window.FindName('BtnSendTo')
+$btnUpdate         = $window.FindName('BtnUpdate')
+$ribbonTabs        = $window.FindName('RibbonTabs')
+$statsPanel        = $window.FindName('StatsPanel')
+$selectionBar      = $window.FindName('SelectionBar')
+$btnSelectAll      = $window.FindName('BtnSelectAll')
+$btnSelectNone     = $window.FindName('BtnSelectNone')
+$txtSelectionCount = $window.FindName('TxtSelectionCount')
+$txtToolHint       = $window.FindName('TxtToolHint')
+$mainGrid          = $window.FindName('MainGrid')
+$txtStatus         = $window.FindName('TxtStatus')
+$mainProgress      = $window.FindName('MainProgress')
+$btnCancel         = $window.FindName('BtnCancel')
+$txtLog            = $window.FindName('TxtLog')
+
+$window.Title = "ctools $($script:VersionInfo.Display)"
+$txtVersion.Text = $script:VersionInfo.Display
+$txtWorkingDir.Text = $script:WorkingDir
+
+# --- Hilfsfunktionen für UI ---
+function Write-AppLog {
+    param([string]$Text, [string]$Level = 'info')
+    $stamp = Get-Date -Format 'HH:mm:ss'
+    $prefix = switch ($Level) {
+        'ok'    { '[OK]  ' }
+        'warn'  { '[WARN]' }
+        'error' { '[ERR] ' }
+        default { '[INFO]' }
+    }
+    $txtLog.AppendText("$stamp $prefix $Text`r`n")
+    $txtLog.ScrollToEnd()
+}
+
+function Set-BusyState {
+    param([bool]$Busy)
+    $btnCancel.Visibility = if ($Busy) { 'Visible' } else { 'Collapsed' }
+    $ribbonTabs.IsEnabled = (-not $Busy)
+    $txtWorkingDir.IsEnabled = (-not $Busy)
+    $btnBrowse.IsEnabled = (-not $Busy)
+    if (-not $Busy) {
+        $mainProgress.IsIndeterminate = $false
+        if ($mainProgress.Value -lt 100 -and $mainProgress.Value -gt 0) { $mainProgress.Value = 0 }
+        Update-SelectionCounter
+    }
+}
+
+function Update-SelectionCounter {
+    if (-not $script:CurrentTableSelectable -or $null -eq $script:CurrentTable) {
+        $txtSelectionCount.Text = ''
+        return
+    }
+    $checked = 0
+    $total = $script:CurrentTable.Rows.Count
+    foreach ($r in $script:CurrentTable.Rows) {
+        if ($r['_checked'] -eq $true) { $checked++ }
+    }
+    $txtSelectionCount.Text = "$checked von $total ausgewählt"
+
+    # Buttons mit requiresSelection aktivieren/deaktivieren
+    if ($null -ne $script:ActiveTool -and $script:ToolButtons.ContainsKey($script:ActiveTool.Id)) {
+        foreach ($entry in $script:ToolButtons[$script:ActiveTool.Id]) {
+            if ($entry.Def.PSObject.Properties['requiresSelection'] -and $entry.Def.requiresSelection -eq $true) {
+                $entry.Button.IsEnabled = ($checked -gt 0)
+            }
+        }
+    }
+}
+
+function Render-Stats {
+    param([object[]]$Items)
+    $statsPanel.Children.Clear()
+    if ($null -eq $Items -or $Items.Count -eq 0) {
+        $statsPanel.Visibility = 'Collapsed'
+        return
+    }
+    foreach ($item in $Items) {
+        $tone = if ($item.PSObject.Properties['tone']) { [string]$item.tone } else { 'normal' }
+        $accentHex = switch ($tone) {
+            'ok'     { '#16A34A' }
+            'warn'   { '#D97706' }
+            'danger' { '#DC2626' }
+            default  { '#2563EB' }
+        }
+        $bc = New-Object System.Windows.Media.BrushConverter
+        $card = New-Object System.Windows.Controls.Border
+        $card.Background = $bc.ConvertFromString('#FFFFFF')
+        $card.BorderBrush = $bc.ConvertFromString('#CBD5E1')
+        $card.BorderThickness = New-Object System.Windows.Thickness(1)
+        $card.CornerRadius = New-Object System.Windows.CornerRadius(6)
+        $card.Padding = New-Object System.Windows.Thickness(12, 8, 14, 8)
+        $card.Margin = New-Object System.Windows.Thickness(0, 0, 10, 6)
+        $card.MinWidth = 175
+
+        $outer = New-Object System.Windows.Controls.StackPanel
+        $outer.Orientation = 'Horizontal'
+
+        $bar = New-Object System.Windows.Controls.Border
+        $bar.Width = 4
+        $bar.CornerRadius = New-Object System.Windows.CornerRadius(2)
+        $bar.Background = $bc.ConvertFromString($accentHex)
+        $bar.Margin = New-Object System.Windows.Thickness(0, 2, 10, 2)
+        [void]$outer.Children.Add($bar)
+
+        $stack = New-Object System.Windows.Controls.StackPanel
+        $lbl = New-Object System.Windows.Controls.TextBlock
+        $lbl.Text = [string]$item.label
+        $lbl.FontSize = 11.5
+        $lbl.Foreground = $bc.ConvertFromString('#64748B')
+        [void]$stack.Children.Add($lbl)
+
+        $val = New-Object System.Windows.Controls.TextBlock
+        $val.Text = [string]$item.value
+        $val.FontSize = 17
+        $val.FontWeight = 'SemiBold'
+        $val.Foreground = $bc.ConvertFromString('#0F172A')
+        [void]$stack.Children.Add($val)
+
+        if ($item.PSObject.Properties['sub'] -and $item.sub) {
+            $sub = New-Object System.Windows.Controls.TextBlock
+            $sub.Text = [string]$item.sub
+            $sub.FontSize = 11
+            $sub.Foreground = $bc.ConvertFromString('#64748B')
+            [void]$stack.Children.Add($sub)
+        }
+
+        [void]$outer.Children.Add($stack)
+        $card.Child = $outer
+        [void]$statsPanel.Children.Add($card)
+    }
+    $statsPanel.Visibility = 'Visible'
+}
+
+function Render-Table {
+    param($EventObj)
+    $mainGrid.Columns.Clear()
+    $mainGrid.ItemsSource = $null
+
+    $selectable = ($EventObj.PSObject.Properties['selectable'] -and $EventObj.selectable -eq $true)
+    $keyField = if ($EventObj.PSObject.Properties['keyField']) { [string]$EventObj.keyField } else { '' }
+    $columns = @($EventObj.columns)
+    $rows = @($EventObj.rows)
+
+    $dt = New-Object System.Data.DataTable
+    if ($selectable) {
+        $colCheck = New-Object System.Data.DataColumn('_checked', [bool])
+        $colCheck.DefaultValue = $false
+        [void]$dt.Columns.Add($colCheck)
+    }
+    $colIdx = New-Object System.Data.DataColumn('_rowIndex', [int])
+    [void]$dt.Columns.Add($colIdx)
+
+    foreach ($c in $columns) {
+        [void]$dt.Columns.Add([string]$c.field, [string])
+    }
+
+    $idx = 0
+    foreach ($r in $rows) {
+        $dr = $dt.NewRow()
+        $dr['_rowIndex'] = $idx
+        if ($selectable) {
+            $isChecked = ($r.PSObject.Properties['_checked'] -and $r._checked -eq $true)
+            $dr['_checked'] = $isChecked
+        }
+        foreach ($c in $columns) {
+            $f = [string]$c.field
+            if ($r.PSObject.Properties[$f] -and $null -ne $r.$f) {
+                $dr[$f] = [string]$r.$f
+            } else {
+                $dr[$f] = ''
+            }
+        }
+        [void]$dt.Rows.Add($dr)
+        $idx++
+    }
+
+    if ($selectable) {
+        $chkCol = New-Object System.Windows.Controls.DataGridCheckBoxColumn
+        $chkCol.Header = '✓'
+        $chkCol.Width = 36
+        $binding = New-Object System.Windows.Data.Binding('_checked')
+        $binding.UpdateSourceTrigger = [System.Windows.Data.UpdateSourceTrigger]::PropertyChanged
+        $chkCol.Binding = $binding
+        [void]$mainGrid.Columns.Add($chkCol)
+    }
+
+    foreach ($c in $columns) {
+        $txtCol = New-Object System.Windows.Controls.DataGridTextColumn
+        $txtCol.Header = [string]$c.header
+        $txtCol.IsReadOnly = $true
+        $txtCol.Binding = New-Object System.Windows.Data.Binding([string]$c.field)
+        if ($c.PSObject.Properties['width'] -and [int]$c.width -gt 0) {
+            $txtCol.Width = [int]$c.width
+        } else {
+            $txtCol.Width = New-Object System.Windows.Controls.DataGridLength(1, [System.Windows.Controls.DataGridLengthUnitType]::Star)
+        }
+        [void]$mainGrid.Columns.Add($txtCol)
+    }
+
+    $script:CurrentTable = $dt
+    $script:CurrentTableKeyField = $keyField
+    $script:CurrentTableSelectable = $selectable
+    $script:CurrentRowsRaw = $rows
+
+    $dt.add_ColumnChanged({ Update-SelectionCounter })
+    $mainGrid.ItemsSource = $dt.DefaultView
+
+    $selectionBar.Visibility = if ($selectable) { 'Visible' } else { 'Collapsed' }
+    Update-SelectionCounter
+}
+
+function Get-ToolParamValues {
+    param($Tool)
+    $values = @{}
+    if (-not $script:ToolControls.ContainsKey($Tool.Id)) { return $values }
+    foreach ($kv in $script:ToolControls[$Tool.Id].GetEnumerator()) {
+        $ctrl = $kv.Value
+        if ($ctrl -is [System.Windows.Controls.CheckBox]) {
+            $values[$kv.Key] = [bool]$ctrl.IsChecked
+        } elseif ($ctrl -is [System.Windows.Controls.ComboBox]) {
+            $sel = $ctrl.SelectedItem
+            if ($null -ne $sel -and $sel.PSObject.Properties['Value']) {
+                $values[$kv.Key] = [string]$sel.Value
+            } elseif ($null -ne $sel) {
+                $values[$kv.Key] = [string]$sel
+            } else {
+                $values[$kv.Key] = ''
+            }
+        } elseif ($ctrl -is [System.Windows.Controls.TextBox]) {
+            if ($ctrl.Tag -eq 'number') {
+                $num = 0
+                if ([double]::TryParse($ctrl.Text.Replace(',', '.'), [System.Globalization.NumberStyles]::Any, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$num)) {
+                    $values[$kv.Key] = $num
+                } else {
+                    $values[$kv.Key] = 0
+                }
+            } else {
+                $values[$kv.Key] = [string]$ctrl.Text
+            }
+        }
+    }
+    return $values
+}
+
+function Get-SelectedTableItems {
+    $selected = New-Object 'System.Collections.Generic.List[object]'
+    if (-not $script:CurrentTableSelectable -or $null -eq $script:CurrentTable) { return @() }
+    foreach ($dr in $script:CurrentTable.Rows) {
+        if ($dr['_checked'] -eq $true) {
+            $rawIdx = [int]$dr['_rowIndex']
+            $rawRow = $script:CurrentRowsRaw[$rawIdx]
+            $keyVal = ''
+            if ($script:CurrentTableKeyField -and $rawRow.PSObject.Properties[$script:CurrentTableKeyField]) {
+                $keyVal = [string]$rawRow.($script:CurrentTableKeyField)
+            }
+            $selected.Add([pscustomobject]@{
+                key = $keyVal
+                row = $rawRow
+            })
+        }
+    }
+    return $selected.ToArray()
+}
+
+function Invoke-ToolAction {
+    param(
+        $Tool,
+        [string]$Action,
+        [string]$ConfirmText = ''
+    )
+    if ($null -ne $script:Runner -and $script:Runner.IsRunning) {
+        Write-AppLog 'Es läuft bereits eine Aktion.' 'warn'
+        return
+    }
+    if (-not [System.IO.File]::Exists($Tool.ScriptPath)) {
+        Write-AppLog "Modul-Skript fehlt: $($Tool.ScriptPath)" 'error'
+        return
+    }
+
+    $workingDir = $txtWorkingDir.Text.Trim()
+    if (-not [System.IO.Directory]::Exists($workingDir)) {
+        [System.Windows.MessageBox]::Show("Der angegebene Ordner existiert nicht:`n$workingDir", 'ctools', 'OK', 'Warning') | Out-Null
+        return
+    }
+    $script:WorkingDir = $workingDir
+
+    if (-not [string]::IsNullOrWhiteSpace($ConfirmText)) {
+        $ans = [System.Windows.MessageBox]::Show($ConfirmText, "ctools – $($Tool.Title)", 'YesNo', 'Question')
+        if ($ans -ne [System.Windows.MessageBoxResult]::Yes) { return }
+    }
+
+    $ctxObj = [ordered]@{
+        action        = $Action
+        workingDir    = $workingDir
+        toolDir       = $Tool.ToolDir
+        params        = (Get-ToolParamValues -Tool $Tool)
+        selectedItems = @(Get-SelectedTableItems)
+    }
+
+    $tmpFile = Join-Path ([System.IO.Path]::GetTempPath()) ("ctools_ctx_" + [Guid]::NewGuid().ToString('N') + '.json')
+    [System.IO.File]::WriteAllText($tmpFile, ($ctxObj | ConvertTo-Json -Depth 10), [System.Text.UTF8Encoding]::new($false))
+
+    $script:RunnerContextFile = $tmpFile
+    $script:RunnerNeedsRefresh = $false
+    $mainProgress.IsIndeterminate = $true
+    $mainProgress.Value = 0
+    $txtStatus.Text = "$($Tool.Title): $Action läuft…"
+    Set-BusyState $true
+
+    $argStr = '-NoProfile -ExecutionPolicy Bypass -File "' + $Tool.ScriptPath + '" -ContextFile "' + $tmpFile + '"'
+    $script:Runner = New-Object Ctools.ProcessRunner
+    $script:Runner.Start($script:PowerShellExe, $argStr, $Tool.ToolDir)
+    $script:PollTimer.Start()
+}
+
+function Process-ToolEventLine {
+    param([string]$Line)
+    if ([string]::IsNullOrWhiteSpace($Line)) { return }
+    $trimmed = $Line.Trim()
+    if (-not $trimmed.StartsWith('{')) {
+        Write-AppLog $trimmed 'info'
+        return
+    }
+    try {
+        $ev = $trimmed | ConvertFrom-Json
+    } catch {
+        Write-AppLog $trimmed 'info'
+        return
+    }
+
+    switch ([string]$ev.type) {
+        'stats' {
+            Render-Stats -Items @($ev.items)
+        }
+        'table' {
+            Render-Table -EventObj $ev
+        }
+        'progress' {
+            $pct = if ($ev.PSObject.Properties['percent']) { [int]$ev.percent } else { -1 }
+            if ($pct -lt 0) {
+                $mainProgress.IsIndeterminate = $true
+            } else {
+                $mainProgress.IsIndeterminate = $false
+                $mainProgress.Value = [Math]::Max(0, [Math]::Min(100, $pct))
+            }
+            if ($ev.PSObject.Properties['text'] -and $ev.text) {
+                $txtStatus.Text = [string]$ev.text
+            }
+        }
+        'log' {
+            $lvl = if ($ev.PSObject.Properties['level']) { [string]$ev.level } else { 'info' }
+            Write-AppLog ([string]$ev.text) $lvl
+        }
+        'message' {
+            $lvl = if ($ev.PSObject.Properties['level']) { [string]$ev.level } else { 'info' }
+            $title = if ($ev.PSObject.Properties['title'] -and $ev.title) { [string]$ev.title } else { 'ctools' }
+            $icon = switch ($lvl) {
+                'warn'  { [System.Windows.MessageBoxImage]::Warning }
+                'error' { [System.Windows.MessageBoxImage]::Error }
+                default { [System.Windows.MessageBoxImage]::Information }
+            }
+            [System.Windows.MessageBox]::Show([string]$ev.text, $title, 'OK', $icon) | Out-Null
+        }
+        'refresh' {
+            $script:RunnerNeedsRefresh = $true
+        }
+    }
+}
+
+# --- Timer zum Auslesen des laufenden Modul-Prozesses ---
+$script:PollTimer = New-Object System.Windows.Threading.DispatcherTimer
+$script:PollTimer.Interval = [TimeSpan]::FromMilliseconds(75)
+$script:PollTimer.add_Tick({
+    if ($null -eq $script:Runner) {
+        $script:PollTimer.Stop()
+        return
+    }
+    $line = $null
+    $count = 0
+    while ($count -lt 40 -and $script:Runner.TryDequeueStdout([ref]$line)) {
+        Process-ToolEventLine -Line $line
+        $count++
+    }
+    while ($script:Runner.TryDequeueStderr([ref]$line)) {
+        if (-not [string]::IsNullOrWhiteSpace($line)) {
+            Write-AppLog $line 'error'
+        }
+    }
+
+    if (-not $script:Runner.IsRunning) {
+        # Restliche Ausgaben abholen
+        while ($script:Runner.TryDequeueStdout([ref]$line)) { Process-ToolEventLine -Line $line }
+        while ($script:Runner.TryDequeueStderr([ref]$line)) {
+            if (-not [string]::IsNullOrWhiteSpace($line)) { Write-AppLog $line 'error' }
+        }
+        $exitCode = $script:Runner.ExitCode
+        $script:Runner.Dispose()
+        $script:Runner = $null
+        $script:PollTimer.Stop()
+
+        if ($script:RunnerContextFile -and [System.IO.File]::Exists($script:RunnerContextFile)) {
+            Remove-Item -LiteralPath $script:RunnerContextFile -Force -ErrorAction SilentlyContinue
+            $script:RunnerContextFile = $null
+        }
+
+        Set-BusyState $false
+        if ($exitCode -eq 0) {
+            $mainProgress.Value = 100
+            if ($txtStatus.Text.EndsWith('läuft…')) { $txtStatus.Text = 'Fertig.' }
+        } else {
+            $mainProgress.Value = 0
+            $txtStatus.Text = "Beendet mit Fehler (ExitCode $exitCode)."
+            Write-AppLog "Modul beendet mit ExitCode $exitCode." 'error'
+        }
+
+        if ($script:RunnerNeedsRefresh -and $null -ne $script:ActiveTool -and $script:ActiveTool.OnActivateAction) {
+            $script:RunnerNeedsRefresh = $false
+            Invoke-ToolAction -Tool $script:ActiveTool -Action $script:ActiveTool.OnActivateAction
+        }
+    }
+})
+
+# --- Ribbon dynamisch aus tool.json aufbauen ---
+function Build-RibbonForTool {
+    param($Tool)
+    $bc = New-Object System.Windows.Media.BrushConverter
+    $tab = New-Object System.Windows.Controls.TabItem
+    $tab.Header = $Tool.Title
+    $tab.Tag = $Tool
+    $tab.Padding = New-Object System.Windows.Thickness(14, 6, 14, 6)
+    $tab.FontSize = 13
+
+    $paramMap = @{}
+    $btnList = New-Object 'System.Collections.Generic.List[object]'
+    $script:ToolControls[$Tool.Id] = $paramMap
+    $script:ToolButtons[$Tool.Id] = $btnList
+
+    $ribbonBar = New-Object System.Windows.Controls.WrapPanel
+    $ribbonBar.Margin = New-Object System.Windows.Thickness(4, 6, 4, 6)
+    $ribbonBar.Orientation = 'Horizontal'
+
+    foreach ($grp in $Tool.Ribbon) {
+        $grpBorder = New-Object System.Windows.Controls.Border
+        $grpBorder.BorderBrush = $bc.ConvertFromString('#E2E8F0')
+        $grpBorder.BorderThickness = New-Object System.Windows.Thickness(0, 0, 1, 0)
+        $grpBorder.Padding = New-Object System.Windows.Thickness(8, 2, 12, 2)
+        $grpBorder.Margin = New-Object System.Windows.Thickness(0, 0, 4, 0)
+
+        $grpDock = New-Object System.Windows.Controls.DockPanel
+        $grpTitle = New-Object System.Windows.Controls.TextBlock
+        $grpTitle.Text = [string]$grp.group
+        $grpTitle.FontSize = 10.5
+        $grpTitle.Foreground = $bc.ConvertFromString('#64748B')
+        $grpTitle.HorizontalAlignment = 'Center'
+        $grpTitle.Margin = New-Object System.Windows.Thickness(0, 4, 0, 0)
+        [System.Windows.Controls.DockPanel]::SetDock($grpTitle, 'Bottom')
+        [void]$grpDock.Children.Add($grpTitle)
+
+        $ctrlPanel = New-Object System.Windows.Controls.StackPanel
+        $ctrlPanel.Orientation = 'Horizontal'
+        $ctrlPanel.VerticalAlignment = 'Center'
+
+        foreach ($ctrlDef in @($grp.controls)) {
+            $type = [string]$ctrlDef.type
+            switch ($type) {
+                'button' {
+                    $btn = New-Object System.Windows.Controls.Button
+                    $btn.Content = [string]$ctrlDef.label
+                    $btn.Style = $window.FindResource('RibbonBtnBase')
+                    if ($ctrlDef.PSObject.Properties['tooltip'] -and $ctrlDef.tooltip) {
+                        $btn.ToolTip = [string]$ctrlDef.tooltip
+                    }
+                    $styleName = if ($ctrlDef.PSObject.Properties['style']) { [string]$ctrlDef.style } else { 'default' }
+                    switch ($styleName) {
+                        'primary' {
+                            $btn.Background = $bc.ConvertFromString('#2563EB')
+                            $btn.Foreground = $bc.ConvertFromString('#FFFFFF')
+                            $btn.BorderBrush = $bc.ConvertFromString('#1D4ED8')
+                        }
+                        'accent' {
+                            $btn.Background = $bc.ConvertFromString('#0D9488')
+                            $btn.Foreground = $bc.ConvertFromString('#FFFFFF')
+                            $btn.BorderBrush = $bc.ConvertFromString('#0F766E')
+                        }
+                        'danger' {
+                            $btn.Background = $bc.ConvertFromString('#DC2626')
+                            $btn.Foreground = $bc.ConvertFromString('#FFFFFF')
+                            $btn.BorderBrush = $bc.ConvertFromString('#B91C1C')
+                        }
+                    }
+                    if ($ctrlDef.PSObject.Properties['requiresSelection'] -and $ctrlDef.requiresSelection -eq $true) {
+                        $btn.IsEnabled = $false
+                    }
+
+                    $capturedTool = $Tool
+                    $capturedAction = [string]$ctrlDef.action
+                    $capturedConfirm = if ($ctrlDef.PSObject.Properties['confirm']) { [string]$ctrlDef.confirm } else { '' }
+                    $btn.Tag = [pscustomobject]@{ Tool = $capturedTool; Action = $capturedAction; Confirm = $capturedConfirm }
+                    $btn.add_Click({
+                        param($s, $e)
+                        Invoke-ToolAction -Tool $s.Tag.Tool -Action $s.Tag.Action -ConfirmText $s.Tag.Confirm
+                    })
+
+                    [void]$btnList.Add([pscustomobject]@{ Button = $btn; Def = $ctrlDef })
+                    [void]$ctrlPanel.Children.Add($btn)
+                }
+                'number' {
+                    $wrap = New-Object System.Windows.Controls.StackPanel
+                    $wrap.Orientation = 'Horizontal'
+                    $wrap.VerticalAlignment = 'Center'
+                    $wrap.Margin = New-Object System.Windows.Thickness(4, 2, 6, 2)
+                    if ($ctrlDef.PSObject.Properties['label'] -and $ctrlDef.label) {
+                        $lbl = New-Object System.Windows.Controls.TextBlock
+                        $lbl.Text = [string]$ctrlDef.label
+                        $lbl.VerticalAlignment = 'Center'
+                        $lbl.Margin = New-Object System.Windows.Thickness(0, 0, 5, 0)
+                        $lbl.FontSize = 12
+                        [void]$wrap.Children.Add($lbl)
+                    }
+                    $tb = New-Object System.Windows.Controls.TextBox
+                    $tb.Tag = 'number'
+                    $tb.Text = if ($ctrlDef.PSObject.Properties['default']) { [string]$ctrlDef.default } else { '100' }
+                    $tb.Width = if ($ctrlDef.PSObject.Properties['width']) { [int]$ctrlDef.width } else { 70 }
+                    $tb.Height = 28
+                    $tb.VerticalContentAlignment = 'Center'
+                    $tb.Padding = New-Object System.Windows.Thickness(5, 0, 5, 0)
+                    [void]$wrap.Children.Add($tb)
+                    $paramMap[[string]$ctrlDef.id] = $tb
+                    [void]$ctrlPanel.Children.Add($wrap)
+                }
+                'text' {
+                    $wrap = New-Object System.Windows.Controls.StackPanel
+                    $wrap.Orientation = 'Horizontal'
+                    $wrap.VerticalAlignment = 'Center'
+                    $wrap.Margin = New-Object System.Windows.Thickness(4, 2, 6, 2)
+                    if ($ctrlDef.PSObject.Properties['label'] -and $ctrlDef.label) {
+                        $lbl = New-Object System.Windows.Controls.TextBlock
+                        $lbl.Text = [string]$ctrlDef.label
+                        $lbl.VerticalAlignment = 'Center'
+                        $lbl.Margin = New-Object System.Windows.Thickness(0, 0, 5, 0)
+                        $lbl.FontSize = 12
+                        [void]$wrap.Children.Add($lbl)
+                    }
+                    $tb = New-Object System.Windows.Controls.TextBox
+                    $tb.Tag = 'text'
+                    $tb.Text = if ($ctrlDef.PSObject.Properties['default']) { [string]$ctrlDef.default } else { '' }
+                    $tb.Width = if ($ctrlDef.PSObject.Properties['width']) { [int]$ctrlDef.width } else { 140 }
+                    $tb.Height = 28
+                    $tb.VerticalContentAlignment = 'Center'
+                    $tb.Padding = New-Object System.Windows.Thickness(5, 0, 5, 0)
+                    [void]$wrap.Children.Add($tb)
+                    $paramMap[[string]$ctrlDef.id] = $tb
+                    [void]$ctrlPanel.Children.Add($wrap)
+                }
+                'select' {
+                    $wrap = New-Object System.Windows.Controls.StackPanel
+                    $wrap.Orientation = 'Horizontal'
+                    $wrap.VerticalAlignment = 'Center'
+                    $wrap.Margin = New-Object System.Windows.Thickness(4, 2, 6, 2)
+                    if ($ctrlDef.PSObject.Properties['label'] -and $ctrlDef.label) {
+                        $lbl = New-Object System.Windows.Controls.TextBlock
+                        $lbl.Text = [string]$ctrlDef.label
+                        $lbl.VerticalAlignment = 'Center'
+                        $lbl.Margin = New-Object System.Windows.Thickness(0, 0, 5, 0)
+                        $lbl.FontSize = 12
+                        [void]$wrap.Children.Add($lbl)
+                    }
+                    $cb = New-Object System.Windows.Controls.ComboBox
+                    $cb.Width = if ($ctrlDef.PSObject.Properties['width']) { [int]$ctrlDef.width } else { 200 }
+                    $cb.Height = 28
+                    $cb.VerticalContentAlignment = 'Center'
+                    $cb.DisplayMemberPath = 'Label'
+
+                    $items = New-Object 'System.Collections.Generic.List[object]'
+                    if ($ctrlDef.PSObject.Properties['optionsFrom'] -and ([string]$ctrlDef.optionsFrom).StartsWith('files:')) {
+                        $pattern = ([string]$ctrlDef.optionsFrom).Substring(6)
+                        $fullPattern = Join-Path $Tool.ToolDir $pattern
+                        $searchDir = Split-Path $fullPattern -Parent
+                        $filter = Split-Path $fullPattern -Leaf
+                        if ([System.IO.Directory]::Exists($searchDir)) {
+                            foreach ($f in (Get-ChildItem -LiteralPath $searchDir -Filter $filter -File | Sort-Object Name)) {
+                                $label = switch -Regex ($f.Name) {
+                                    '^ISOcoated_v2_300_eci\.icc$' { 'ISO Coated v2 300% (FOGRA39)'; break }
+                                    '^ISOcoated_v2_eci\.icc$'     { 'ISO Coated v2 (FOGRA39)'; break }
+                                    default { [System.IO.Path]::GetFileNameWithoutExtension($f.Name) }
+                                }
+                                $items.Add([pscustomobject]@{ Value = $f.Name; Label = $label })
+                            }
+                        }
+                    } elseif ($ctrlDef.PSObject.Properties['options']) {
+                        foreach ($opt in @($ctrlDef.options)) {
+                            $items.Add([pscustomobject]@{ Value = [string]$opt.value; Label = [string]$opt.label })
+                        }
+                    }
+                    foreach ($it in $items) { [void]$cb.Items.Add($it) }
+                    if ($cb.Items.Count -gt 0) { $cb.SelectedIndex = 0 }
+                    [void]$wrap.Children.Add($cb)
+                    $paramMap[[string]$ctrlDef.id] = $cb
+                    [void]$ctrlPanel.Children.Add($wrap)
+                }
+                'checkbox' {
+                    $chk = New-Object System.Windows.Controls.CheckBox
+                    $chk.Content = [string]$ctrlDef.label
+                    $chk.IsChecked = ($ctrlDef.PSObject.Properties['default'] -and $ctrlDef.default -eq $true)
+                    $chk.VerticalAlignment = 'Center'
+                    $chk.Margin = New-Object System.Windows.Thickness(6, 2, 8, 2)
+                    $chk.FontSize = 12
+                    $paramMap[[string]$ctrlDef.id] = $chk
+                    [void]$ctrlPanel.Children.Add($chk)
+                }
+            }
+        }
+
+        [void]$grpDock.Children.Add($ctrlPanel)
+        $grpBorder.Child = $grpDock
+        [void]$ribbonBar.Children.Add($grpBorder)
+    }
+
+    $tab.Content = $ribbonBar
+    return $tab
+}
+
+foreach ($tool in $script:Tools) {
+    [void]$ribbonTabs.Items.Add((Build-RibbonForTool -Tool $tool))
+}
+
+# --- Git-Update-Logik ---
+function Invoke-UpdateCheck {
+    param([switch]$Silent)
+    if (-not (Get-Command 'git' -ErrorAction SilentlyContinue)) {
+        if (-not $Silent) {
+            [System.Windows.MessageBox]::Show('Git ist auf diesem Rechner nicht installiert. Für automatische Updates bitte Git installieren.', 'ctools – Update', 'OK', 'Warning') | Out-Null
+        }
+        return
+    }
+    if (-not [System.IO.Directory]::Exists((Join-Path $script:AppRoot '.git'))) {
+        if (-not $Silent) {
+            [System.Windows.MessageBox]::Show("Dieser ctools-Ordner ist noch kein Git-Repository:`n$($script:AppRoot)`n`nSobald ctools per 'git clone' eingerichtet ist, holt dieser Button automatisch alle Updates.", 'ctools – Update', 'OK', 'Information') | Out-Null
+        }
+        return
+    }
+
+    $upstream = Invoke-GitSync 'rev-parse --abbrev-ref --symbolic-full-name @{u}'
+    if ($upstream.ExitCode -ne 0) {
+        if (-not $Silent) {
+            [System.Windows.MessageBox]::Show('Kein Git-Remote/Upstream-Branch konfiguriert (z. B. origin/main).', 'ctools – Update', 'OK', 'Information') | Out-Null
+        }
+        return
+    }
+
+    if (-not $Silent) { Write-AppLog 'Prüfe Git-Repository auf Updates…' 'info' }
+    $fetch = Invoke-GitSync 'fetch --quiet'
+    if ($fetch.ExitCode -ne 0) {
+        if (-not $Silent) {
+            [System.Windows.MessageBox]::Show("Git-Fetch fehlgeschlagen:`n$($fetch.Stderr)", 'ctools – Update', 'OK', 'Warning') | Out-Null
+        }
+        return
+    }
+
+    $countRes = Invoke-GitSync 'rev-list --count HEAD..@{u}'
+    $behind = 0
+    [void][int]::TryParse($countRes.Stdout, [ref]$behind)
+
+    if ($behind -le 0) {
+        $btnUpdate.Content = 'Aktuell ✓'
+        if (-not $Silent) {
+            Write-AppLog "ctools ist auf dem neuesten Stand ($($script:VersionInfo.Display))." 'ok'
+            [System.Windows.MessageBox]::Show("ctools ist aktuell ($($script:VersionInfo.Display)).", 'ctools – Update', 'OK', 'Information') | Out-Null
+        }
+        return
+    }
+
+    $bc = New-Object System.Windows.Media.BrushConverter
+    $btnUpdate.Content = "Update verfügbar ($behind)"
+    $btnUpdate.Background = $bc.ConvertFromString('#16A34A')
+    $btnUpdate.BorderBrush = $bc.ConvertFromString('#15803D')
+
+    if ($Silent) {
+        Write-AppLog "$behind neue(s) Update(s) im Git-Repository verfügbar. Klicke oben rechts auf 'Update verfügbar'." 'ok'
+        return
+    }
+
+    $logRes = Invoke-GitSync 'log --oneline -n 10 HEAD..@{u}'
+    $msg = "Es sind $behind neue Änderungen verfügbar:`n`n$($logRes.Stdout)`n`nJetzt aktualisieren (git pull --ff-only) und ctools neu starten?"
+    $ans = [System.Windows.MessageBox]::Show($msg, 'ctools – Update verfügbar', 'YesNo', 'Question')
+    if ($ans -ne [System.Windows.MessageBoxResult]::Yes) { return }
+
+    $pull = Invoke-GitSync 'pull --ff-only'
+    if ($pull.ExitCode -ne 0) {
+        [System.Windows.MessageBox]::Show("Update konnte nicht automatisch eingespielt werden:`n$($pull.Stderr)", 'ctools – Update fehlgeschlagen', 'OK', 'Error') | Out-Null
+        return
+    }
+
+    Write-AppLog 'Update erfolgreich! Starte ctools neu…' 'ok'
+    $argsList = '-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "' + (Join-Path $script:AppRoot 'ctools.ps1') + '" "' + $txtWorkingDir.Text.Trim() + '"'
+    Start-Process -FilePath $script:PowerShellExe -ArgumentList $argsList
+    $window.Close()
+}
+
+# --- UI-Events ---
+$ribbonTabs.add_SelectionChanged({
+    if ($ribbonTabs.SelectedItem -is [System.Windows.Controls.TabItem]) {
+        $tool = $ribbonTabs.SelectedItem.Tag
+        if ($null -eq $tool) { return }
+        $script:ActiveTool = $tool
+        $txtToolHint.Text = $tool.Description
+        $statsPanel.Children.Clear()
+        $statsPanel.Visibility = 'Collapsed'
+        $mainGrid.Columns.Clear()
+        $mainGrid.ItemsSource = $null
+        $selectionBar.Visibility = 'Collapsed'
+        if ($tool.OnActivateAction) {
+            Invoke-ToolAction -Tool $tool -Action $tool.OnActivateAction
+        }
+    }
+})
+
+$btnBrowse.add_Click({
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dlg.Description = 'Arbeitsverzeichnis für ctools wählen'
+    if ([System.IO.Directory]::Exists($txtWorkingDir.Text.Trim())) {
+        $dlg.SelectedPath = $txtWorkingDir.Text.Trim()
+    }
+    if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+        $txtWorkingDir.Text = $dlg.SelectedPath
+        $script:WorkingDir = $dlg.SelectedPath
+        if ($null -ne $script:ActiveTool -and $script:ActiveTool.OnActivateAction) {
+            Invoke-ToolAction -Tool $script:ActiveTool -Action $script:ActiveTool.OnActivateAction
+        }
+    }
+})
+
+$txtWorkingDir.add_KeyDown({
+    param($s, $e)
+    if ($e.Key -eq [System.Windows.Input.Key]::Enter) {
+        if ($null -ne $script:ActiveTool -and $script:ActiveTool.OnActivateAction) {
+            Invoke-ToolAction -Tool $script:ActiveTool -Action $script:ActiveTool.OnActivateAction
+        }
+    }
+})
+
+$btnOpenExplorer.add_Click({
+    $dir = $txtWorkingDir.Text.Trim()
+    if ([System.IO.Directory]::Exists($dir)) {
+        Start-Process 'explorer.exe' -ArgumentList "`"$dir`""
+    }
+})
+
+$btnSendTo.add_Click({
+    try {
+        $sc = Install-SendToShortcut
+        Write-AppLog "SendTo-Verknüpfung erstellt: $sc" 'ok'
+        [System.Windows.MessageBox]::Show("Verknüpfung eingerichtet:`n$sc`n`nRechtsklick auf einen Ordner -> Senden an -> Hier ctools öffnen", 'ctools – SendTo', 'OK', 'Information') | Out-Null
+    } catch {
+        [System.Windows.MessageBox]::Show($_.Exception.Message, 'ctools – Fehler', 'OK', 'Error') | Out-Null
+    }
+})
+
+$btnUpdate.add_Click({
+    Invoke-UpdateCheck
+})
+
+$btnSelectAll.add_Click({
+    if ($null -ne $script:CurrentTable -and $script:CurrentTableSelectable) {
+        foreach ($r in $script:CurrentTable.Rows) { $r['_checked'] = $true }
+        Update-SelectionCounter
+    }
+})
+
+$btnSelectNone.add_Click({
+    if ($null -ne $script:CurrentTable -and $script:CurrentTableSelectable) {
+        foreach ($r in $script:CurrentTable.Rows) { $r['_checked'] = $false }
+        Update-SelectionCounter
+    }
+})
+
+$btnCancel.add_Click({
+    if ($null -ne $script:Runner -and $script:Runner.IsRunning) {
+        $script:Runner.Kill()
+        Write-AppLog 'Vorgang wurde abgebrochen.' 'warn'
+    }
+})
+
+$window.add_Closing({
+    if ($null -ne $script:Runner -and $script:Runner.IsRunning) {
+        $script:Runner.Kill()
+    }
+})
+
+# Beim Start erstes Modul aktivieren & optionalen stillen Git-Check starten
+$window.add_ContentRendered({
+    Write-AppLog "ctools $($script:VersionInfo.Display) gestartet. Ordner: $($script:WorkingDir)" 'info'
+    if ($ribbonTabs.Items.Count -gt 0) {
+        $ribbonTabs.SelectedIndex = 0
+        $tool = $ribbonTabs.SelectedItem.Tag
+        $script:ActiveTool = $tool
+        $txtToolHint.Text = $tool.Description
+        if ($tool.OnActivateAction) {
+            Invoke-ToolAction -Tool $tool -Action $tool.OnActivateAction
+        }
+    } else {
+        Write-AppLog "Keine Module im Ordner '$($script:ToolsRoot)' gefunden." 'warn'
+    }
+
+    # Stiller Update-Check nach dem Start (nur wenn Git-Repo vorhanden)
+    if ($script:VersionInfo.IsGit) {
+        $bgTimer = New-Object System.Windows.Threading.DispatcherTimer
+        $bgTimer.Interval = [TimeSpan]::FromMilliseconds(1200)
+        $bgTimer.add_Tick({
+            param($s, $e)
+            $s.Stop()
+            Invoke-UpdateCheck -Silent
+        })
+        $bgTimer.Start()
+    }
+})
+
+[void]$window.ShowDialog()

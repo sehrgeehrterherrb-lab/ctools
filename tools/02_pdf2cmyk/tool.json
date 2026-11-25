@@ -1,0 +1,48 @@
+{
+  "id": "pdf2cmyk",
+  "title": "PDF2CMYK",
+  "description": "Konvertiert RGB-PDFs per Ghostscript und ECI-ICC-Profil verlustarm nach CMYK für den professionellen Druck.",
+  "script": "run.ps1",
+  "onActivateAction": "ListPdfs",
+  "ribbon": [
+    {
+      "group": "PDF-Dateien",
+      "controls": [
+        {
+          "type": "checkbox",
+          "id": "includeSubfolders",
+          "label": "Unterordner einschließen",
+          "default": false
+        },
+        {
+          "type": "button",
+          "id": "btnRefresh",
+          "label": "PDFs neu laden",
+          "action": "ListPdfs",
+          "tooltip": "PDF-Dateien im aktuellen Ordner neu einlesen"
+        }
+      ]
+    },
+    {
+      "group": "CMYK-Konvertierung",
+      "controls": [
+        {
+          "type": "select",
+          "id": "profile",
+          "label": "ICC-Profil:",
+          "optionsFrom": "files:Profiles/*.icc",
+          "width": 230
+        },
+        {
+          "type": "button",
+          "id": "btnConvert",
+          "label": "Ausgewählte → CMYK",
+          "action": "Convert",
+          "style": "primary",
+          "requiresSelection": true,
+          "tooltip": "Ausgewählte PDF-Dateien mit Ghostscript nach CMYK konvertieren"
+        }
+      ]
+    }
+  ]
+}
