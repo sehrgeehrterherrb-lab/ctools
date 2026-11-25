@@ -361,6 +361,9 @@ $script:UpdateRunner = $null
         <Border Grid.Row="0" Background="#1E293B" Padding="12,8">
             <DockPanel LastChildFill="True">
                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,0">
+                    <Border x:Name="LogoBorder" Width="28" Height="28" CornerRadius="5" Margin="0,0,8,0" ClipToBounds="True" Visibility="Collapsed" VerticalAlignment="Center">
+                        <Image x:Name="ImgLogo" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
+                    </Border>
                     <TextBlock Text="ctools" Foreground="#FFFFFF" FontWeight="Bold" FontSize="16" VerticalAlignment="Center"/>
                     <Border Background="#334155" CornerRadius="4" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center">
                         <TextBlock x:Name="TxtVersion" Text="v0.1.0" Foreground="#CBD5E1" FontSize="11"/>
@@ -471,6 +474,18 @@ $icoFile = Join-Path $script:AppRoot 'ctools.ico'
 if ([System.IO.File]::Exists($icoFile)) {
     try {
         $window.Icon = [System.Windows.Media.Imaging.BitmapFrame]::Create([Uri]::new($icoFile))
+    } catch {}
+}
+$logoFile = Join-Path $script:AppRoot 'logo.png'
+if ([System.IO.File]::Exists($logoFile)) {
+    try {
+        $bmp = New-Object System.Windows.Media.Imaging.BitmapImage
+        $bmp.BeginInit()
+        $bmp.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+        $bmp.UriSource = [Uri]::new($logoFile)
+        $bmp.EndInit()
+        $window.FindName('ImgLogo').Source = $bmp
+        $window.FindName('LogoBorder').Visibility = 'Visible'
     } catch {}
 }
 $txtVersion.Text = $script:VersionInfo.Display
