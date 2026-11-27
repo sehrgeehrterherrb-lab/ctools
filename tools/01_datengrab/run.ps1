@@ -657,16 +657,20 @@ function Show-Subfolders {
     [int]$junctionCount = 0
     [long]$localTotalBytes = 0
 
+    $directFilesCount = 0
     if ([System.IO.Directory]::Exists($root)) {
+        $directFilesCount = @(Get-ChildItem -LiteralPath $root -File -ErrorAction SilentlyContinue).Count
         $subDirs = @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)
         foreach ($d in $subDirs) {
             $isJunction = (($d.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
             $sz = Get-DirectorySizeFast -Root $d.FullName
             $inSource = Test-IsDescendantPath $d.FullName $SourceRoot
 
+            $rowTone = ''
             $statusText = if ($isJunction) {
                 $junctionCount++
-                'Ausgelagert (Junction)'
+                $rowTone = 'junction'
+                '🔗 Ausgelagert (Junction)'
             } elseif ($inSource) {
                 $localCount++
                 $localTotalBytes += $sz.Bytes
@@ -685,6 +689,7 @@ function Show-Subfolders {
                 SizeText  = Format-Bytes $sz.Bytes
                 FileCount = [string]$sz.Files
                 Modified  = $d.LastWriteTime.ToString('dd.MM.yyyy HH:mm')
+                RowTone   = $rowTone
             })
         }
     }
@@ -692,17 +697,18 @@ function Show-Subfolders {
     $stats.Add(@{
         label = 'Lokale Unterordner'
         value = Format-Bytes $localTotalBytes
-        sub   = "$localCount lokal, $junctionCount ausgelagert"
+        sub   = "$localCount lokal, $junctionCount ausgelagert ($directFilesCount Dateien direkt hier)"
         tone  = 'normal'
     })
 
     $curLeaf = [System.IO.Path]::GetFileName($root)
     if ([string]::IsNullOrWhiteSpace($curLeaf)) { $curLeaf = $root }
+    $curIsJunction = ([System.IO.Directory]::Exists($root) -and (([System.IO.File]::GetAttributes($root) -band [System.IO.FileAttributes]::ReparsePoint) -ne 0))
     $stats.Add(@{
         label = 'Aktueller Ordner'
         value = $curLeaf
-        sub   = if (Test-IsDescendantPath $root $SourceRoot) { 'Im Quellstamm' } elseif (Test-PathEqual $root $SourceRoot) { 'Quellstamm' } else { 'Außerhalb Quellstamm' }
-        tone  = 'normal'
+        sub   = if ($curIsJunction) { '🔗 Ausgelagert (Junction)' } elseif (Test-IsDescendantPath $root $SourceRoot) { 'Lokal im Quellstamm' } elseif (Test-PathEqual $root $SourceRoot) { 'Quellstamm (lokal)' } else { 'Außerhalb Quellstamm' }
+        tone  = if ($curIsJunction) { 'warn' } else { 'ok' }
     })
 
     $rows = New-Object 'System.Collections.Generic.List[object]'
@@ -714,6 +720,7 @@ function Show-Subfolders {
             SizeText  = $e.SizeText
             FileCount = $e.FileCount
             Modified  = $e.Modified
+            _rowTone  = $e.RowTone
             _checked  = $false
         })
     }
@@ -799,10 +806,11 @@ function Show-Overview {
                 $rows.Add(@{
                     Path      = [string]$meta['SourcePath']
                     Name      = [System.IO.Path]::GetFileName([string]$meta['SourcePath'])
-                    Status    = $status
+                    Status    = if ($status -eq 'Active') { '🔗 Active' } else { $status }
                     SizeText  = Format-Bytes $sz.Bytes
                     FileCount = [string]$sz.Files
                     Archive   = $dir.FullName
+                    _rowTone  = if ($status -eq 'Active') { 'junction' } elseif ($status -eq 'Error') { 'warn' } else { '' }
                     _checked  = $false
                 })
             } catch {}

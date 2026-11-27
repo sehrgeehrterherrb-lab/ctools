@@ -380,16 +380,23 @@ $script:UpdateRunner = $null
                 <Grid VerticalAlignment="Center">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <TextBlock Grid.Column="0" Text="Ordner:" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="12"/>
-                    <TextBox x:Name="TxtWorkingDir" Grid.Column="1" VerticalContentAlignment="Center" Height="27" Padding="6,2"
+                    <Border x:Name="FolderStateBorder" Grid.Column="1" CornerRadius="4" Padding="7,2" Margin="0,0,6,0" VerticalAlignment="Center" Background="#065F46">
+                        <TextBlock x:Name="TxtFolderState" Text="LOKAL" Foreground="#ECFDF5" FontWeight="SemiBold" FontSize="11"/>
+                    </Border>
+                    <TextBox x:Name="TxtWorkingDir" Grid.Column="2" VerticalContentAlignment="Center" Height="27" Padding="6,2"
                              Background="#0F172A" Foreground="#F8FAFC" BorderBrush="#475569" FontSize="12.5"/>
-                    <Button x:Name="BtnBrowse" Grid.Column="2" Content="Durchsuchen…" Style="{StaticResource HeaderBtn}"
+                    <Button x:Name="BtnUp" Grid.Column="3" Content="↑" Width="30" Style="{StaticResource HeaderBtn}"
+                            Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569" ToolTip="Eine Ordnerebene höher (cd ..)"/>
+                    <Button x:Name="BtnBrowse" Grid.Column="4" Content="Durchsuchen…" Style="{StaticResource HeaderBtn}"
                             Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569"/>
-                    <Button x:Name="BtnOpenExplorer" Grid.Column="3" Content="Explorer" Style="{StaticResource HeaderBtn}"
+                    <Button x:Name="BtnOpenExplorer" Grid.Column="5" Content="Explorer" Style="{StaticResource HeaderBtn}"
                             Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569"/>
                 </Grid>
             </DockPanel>
@@ -441,13 +448,18 @@ $script:UpdateRunner = $null
         <Border Grid.Row="4" Margin="12,0,12,6" Padding="8,6" Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5">
             <Grid>
                 <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="220"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="TxtStatus" Grid.Column="0" Text="Bereit." VerticalAlignment="Center" Foreground="#334155" FontSize="12.5" TextTrimming="CharacterEllipsis"/>
-                <ProgressBar x:Name="MainProgress" Grid.Column="1" Height="16" Minimum="0" Maximum="100" Value="0" Margin="10,0,8,0" VerticalAlignment="Center"/>
-                <Button x:Name="BtnCancel" Grid.Column="2" Content="Abbrechen" Style="{StaticResource HeaderBtn}"
+                <Border x:Name="StatusFolderBorder" Grid.Column="0" CornerRadius="4" Padding="8,3" Margin="0,0,10,0"
+                        Background="#DCFCE7" BorderBrush="#86EFAC" BorderThickness="1" VerticalAlignment="Center">
+                    <TextBlock x:Name="TxtStatusFolder" Text="Lokaler Ordner (schnelle Platte)" Foreground="#166534" FontWeight="SemiBold" FontSize="11.5"/>
+                </Border>
+                <TextBlock x:Name="TxtStatus" Grid.Column="1" Text="Bereit." VerticalAlignment="Center" Foreground="#334155" FontSize="12.5" TextTrimming="CharacterEllipsis"/>
+                <ProgressBar x:Name="MainProgress" Grid.Column="2" Height="16" Minimum="0" Maximum="100" Value="0" Margin="10,0,8,0" VerticalAlignment="Center"/>
+                <Button x:Name="BtnCancel" Grid.Column="3" Content="Abbrechen" Style="{StaticResource HeaderBtn}"
                         Background="#FEE2E2" Foreground="#991B1B" BorderBrush="#FCA5A5" Visibility="Collapsed"/>
             </Grid>
         </Border>
@@ -465,22 +477,27 @@ $script:UpdateRunner = $null
 $reader = New-Object System.Xml.XmlNodeReader $xaml
 $window = [Windows.Markup.XamlReader]::Load($reader)
 
-$txtVersion        = $window.FindName('TxtVersion')
-$txtWorkingDir     = $window.FindName('TxtWorkingDir')
-$btnBrowse         = $window.FindName('BtnBrowse')
-$btnOpenExplorer   = $window.FindName('BtnOpenExplorer')
-$btnSendTo         = $window.FindName('BtnSendTo')
-$btnUpdate         = $window.FindName('BtnUpdate')
-$ribbonTabs        = $window.FindName('RibbonTabs')
-$statsSidebar      = $window.FindName('StatsSidebar')
-$statsPanel        = $window.FindName('StatsPanel')
-$selectionBar      = $window.FindName('SelectionBar')
-$btnSelectAll      = $window.FindName('BtnSelectAll')
-$btnSelectNone     = $window.FindName('BtnSelectNone')
-$txtSelectionCount = $window.FindName('TxtSelectionCount')
-$txtToolHint       = $window.FindName('TxtToolHint')
-$mainGrid          = $window.FindName('MainGrid')
-$txtStatus         = $window.FindName('TxtStatus')
+$txtVersion         = $window.FindName('TxtVersion')
+$folderStateBorder  = $window.FindName('FolderStateBorder')
+$txtFolderState     = $window.FindName('TxtFolderState')
+$txtWorkingDir      = $window.FindName('TxtWorkingDir')
+$btnUp              = $window.FindName('BtnUp')
+$btnBrowse          = $window.FindName('BtnBrowse')
+$btnOpenExplorer    = $window.FindName('BtnOpenExplorer')
+$btnSendTo          = $window.FindName('BtnSendTo')
+$btnUpdate          = $window.FindName('BtnUpdate')
+$ribbonTabs         = $window.FindName('RibbonTabs')
+$statsSidebar       = $window.FindName('StatsSidebar')
+$statsPanel         = $window.FindName('StatsPanel')
+$selectionBar       = $window.FindName('SelectionBar')
+$btnSelectAll       = $window.FindName('BtnSelectAll')
+$btnSelectNone      = $window.FindName('BtnSelectNone')
+$txtSelectionCount  = $window.FindName('TxtSelectionCount')
+$txtToolHint        = $window.FindName('TxtToolHint')
+$mainGrid           = $window.FindName('MainGrid')
+$statusFolderBorder = $window.FindName('StatusFolderBorder')
+$txtStatusFolder    = $window.FindName('TxtStatusFolder')
+$txtStatus          = $window.FindName('TxtStatus')
 $mainProgress      = $window.FindName('MainProgress')
 $btnCancel         = $window.FindName('BtnCancel')
 $txtLog            = $window.FindName('TxtLog')
@@ -641,6 +658,8 @@ function Render-Table {
     }
     $colIdx = New-Object System.Data.DataColumn('_rowIndex', [int])
     [void]$dt.Columns.Add($colIdx)
+    $colTone = New-Object System.Data.DataColumn('_rowTone', [string])
+    [void]$dt.Columns.Add($colTone)
 
     foreach ($c in $columns) {
         [void]$dt.Columns.Add([string]$c.field, [string])
@@ -650,6 +669,7 @@ function Render-Table {
     foreach ($r in $rows) {
         $dr = $dt.NewRow()
         $dr['_rowIndex'] = $idx
+        $dr['_rowTone'] = if ($r.PSObject.Properties['_rowTone'] -and $r._rowTone) { [string]$r._rowTone } else { '' }
         if ($selectable) {
             $isChecked = ($r.PSObject.Properties['_checked'] -and $r._checked -eq $true)
             $dr['_checked'] = $isChecked
@@ -1288,6 +1308,126 @@ function Sync-WorkingDirFolderControls {
     }
 }
 
+function Update-WorkingDirBadge {
+    param([string]$DirPath)
+    $bc = New-Object System.Windows.Media.BrushConverter
+    $state = 'local'
+    try {
+        if (-not [string]::IsNullOrWhiteSpace($DirPath) -and [System.IO.Directory]::Exists($DirPath)) {
+            $cur = [System.IO.Path]::GetFullPath($DirPath).TrimEnd('\')
+            $isDirect = $true
+            while (-not [string]::IsNullOrWhiteSpace($cur) -and $cur.Length -gt 3) {
+                $attr = [System.IO.File]::GetAttributes($cur)
+                if (($attr -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    $state = if ($isDirect) { 'junction' } else { 'inside_junction' }
+                    break
+                }
+                $isDirect = $false
+                $parent = [System.IO.Path]::GetDirectoryName($cur)
+                if (-not $parent -or $parent -eq $cur) { break }
+                $cur = $parent
+            }
+        }
+    } catch {}
+
+    switch ($state) {
+        'junction' {
+            $folderStateBorder.Background = $bc.ConvertFromString('#D97706')
+            $txtFolderState.Text = '🔗 AUSGELAGERT'
+            $txtFolderState.Foreground = $bc.ConvertFromString('#FFFBEB')
+            $txtWorkingDir.BorderBrush = $bc.ConvertFromString('#F59E0B')
+
+            $statusFolderBorder.Background = $bc.ConvertFromString('#FEF3C7')
+            $statusFolderBorder.BorderBrush = $bc.ConvertFromString('#F59E0B')
+            $txtStatusFolder.Text = '🔗 Ausgelagerter Ordner (Junction → große Platte)'
+            $txtStatusFolder.Foreground = $bc.ConvertFromString('#92400E')
+        }
+        'inside_junction' {
+            $folderStateBorder.Background = $bc.ConvertFromString('#B45309')
+            $txtFolderState.Text = '🔗 IN AUSGELAGERTEM ORDNER'
+            $txtFolderState.Foreground = $bc.ConvertFromString('#FFFBEB')
+            $txtWorkingDir.BorderBrush = $bc.ConvertFromString('#F59E0B')
+
+            $statusFolderBorder.Background = $bc.ConvertFromString('#FEF3C7')
+            $statusFolderBorder.BorderBrush = $bc.ConvertFromString('#F59E0B')
+            $txtStatusFolder.Text = '🔗 Unterordner eines ausgelagerten Ordners (große Platte)'
+            $txtStatusFolder.Foreground = $bc.ConvertFromString('#92400E')
+        }
+        default {
+            $folderStateBorder.Background = $bc.ConvertFromString('#065F46')
+            $txtFolderState.Text = 'LOKAL'
+            $txtFolderState.Foreground = $bc.ConvertFromString('#ECFDF5')
+            $txtWorkingDir.BorderBrush = $bc.ConvertFromString('#475569')
+
+            $statusFolderBorder.Background = $bc.ConvertFromString('#DCFCE7')
+            $statusFolderBorder.BorderBrush = $bc.ConvertFromString('#86EFAC')
+            $txtStatusFolder.Text = 'Lokaler Ordner (nicht ausgelagert)'
+            $txtStatusFolder.Foreground = $bc.ConvertFromString('#166534')
+        }
+    }
+}
+
+function Set-WorkingDir {
+    param([string]$NewDir)
+    if ([string]::IsNullOrWhiteSpace($NewDir) -or -not [System.IO.Directory]::Exists($NewDir)) { return }
+    $oldDir = $script:WorkingDir
+    $txtWorkingDir.Text = $NewDir
+    $script:WorkingDir = $NewDir
+    Sync-WorkingDirFolderControls -OldDir $oldDir -NewDir $NewDir
+    Update-WorkingDirBadge -DirPath $NewDir
+    if ($null -ne $script:ActiveTool -and $script:ActiveTool.OnActivateAction) {
+        Invoke-ToolAction -Tool $script:ActiveTool -Action $script:ActiveTool.OnActivateAction
+    }
+}
+
+# Farbliche Hervorhebung einzelner Tabellenzeilen (z. B. ausgelagerte Junctions)
+$mainGrid.add_LoadingRow({
+    param($s, $e)
+    try {
+        $drv = $e.Row.Item
+        if ($drv -is [System.Data.DataRowView] -and $drv.Row.Table.Columns.Contains('_rowTone')) {
+            $tone = [string]$drv['_rowTone']
+            $bc = New-Object System.Windows.Media.BrushConverter
+            switch ($tone) {
+                'junction' { $e.Row.Background = $bc.ConvertFromString('#FEF3C7') }
+                'ok'       { $e.Row.Background = $bc.ConvertFromString('#DCFCE7') }
+                'warn'     { $e.Row.Background = $bc.ConvertFromString('#FEE2E2') }
+                default    { $e.Row.ClearValue([System.Windows.Controls.Control]::BackgroundProperty) }
+            }
+        }
+    } catch {}
+})
+
+# Doppelklick auf einen Unterordner in der Tabelle wechselt direkt hinein
+$mainGrid.add_MouseDoubleClick({
+    param($s, $e)
+    try {
+        if ($null -eq $mainGrid.SelectedItem) { return }
+        $drv = $mainGrid.SelectedItem
+        if ($drv -is [System.Data.DataRowView] -and $script:CurrentTableKeyField) {
+            $idx = [int]$drv['_rowIndex']
+            if ($idx -ge 0 -and $idx -lt $script:CurrentRowsRaw.Count) {
+                $raw = $script:CurrentRowsRaw[$idx]
+                if ($raw.PSObject.Properties[$script:CurrentTableKeyField]) {
+                    $p = [string]$raw.($script:CurrentTableKeyField)
+                    if (-not [string]::IsNullOrWhiteSpace($p) -and [System.IO.Directory]::Exists($p)) {
+                        Set-WorkingDir -NewDir $p
+                    }
+                }
+            }
+        }
+    } catch {}
+})
+
+$btnUp.add_Click({
+    $cur = $txtWorkingDir.Text.Trim().TrimEnd('\')
+    if ($cur.Length -le 3) { return }
+    $parent = [System.IO.Path]::GetDirectoryName($cur)
+    if ($parent -and [System.IO.Directory]::Exists($parent)) {
+        Set-WorkingDir -NewDir $parent
+    }
+})
+
 $btnBrowse.add_Click({
     $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
     $dlg.Description = 'Arbeitsverzeichnis für ctools wählen'
@@ -1295,13 +1435,7 @@ $btnBrowse.add_Click({
         $dlg.SelectedPath = $txtWorkingDir.Text.Trim()
     }
     if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-        $oldDir = $script:WorkingDir
-        $txtWorkingDir.Text = $dlg.SelectedPath
-        $script:WorkingDir = $dlg.SelectedPath
-        Sync-WorkingDirFolderControls -OldDir $oldDir -NewDir $dlg.SelectedPath
-        if ($null -ne $script:ActiveTool -and $script:ActiveTool.OnActivateAction) {
-            Invoke-ToolAction -Tool $script:ActiveTool -Action $script:ActiveTool.OnActivateAction
-        }
+        Set-WorkingDir -NewDir $dlg.SelectedPath
     }
 })
 
@@ -1310,12 +1444,7 @@ $txtWorkingDir.add_KeyDown({
     if ($e.Key -eq [System.Windows.Input.Key]::Enter) {
         $newDir = $txtWorkingDir.Text.Trim()
         if ([System.IO.Directory]::Exists($newDir)) {
-            $oldDir = $script:WorkingDir
-            $script:WorkingDir = $newDir
-            Sync-WorkingDirFolderControls -OldDir $oldDir -NewDir $newDir
-        }
-        if ($null -ne $script:ActiveTool -and $script:ActiveTool.OnActivateAction) {
-            Invoke-ToolAction -Tool $script:ActiveTool -Action $script:ActiveTool.OnActivateAction
+            Set-WorkingDir -NewDir $newDir
         }
     }
 })
@@ -1370,6 +1499,7 @@ $window.add_Closing({
 
 # Beim Start erstes Modul aktivieren & optionalen stillen Git-Check starten
 $window.add_ContentRendered({
+    Update-WorkingDirBadge -DirPath $script:WorkingDir
     Write-AppLog "ctools $($script:VersionInfo.Display) gestartet. Ordner: $($script:WorkingDir)" 'info'
     if ($ribbonTabs.Items.Count -gt 0) {
         $ribbonTabs.SelectedIndex = 0
