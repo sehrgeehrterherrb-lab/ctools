@@ -13,9 +13,14 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-# --- Konfiguration (bewusst direkt hier im Skriptkopf) ---
-$SourceRoot       = 'C:\Users\carme\Desktop\Bildbearbeitung'
-$TargetRoot       = 'E:\video2'
+# --- Konfiguration (bewusst direkt hier im Skriptkopf, getrennt nach Benutzerkonto) ---
+if ($env:USERNAME -ieq 'carme') {
+    $SourceRoot = 'C:\Users\carme\Desktop\Bildbearbeitung'
+    $TargetRoot = 'E:\video2'
+} else {
+    $SourceRoot = 'C:\Test\ctools_quelle'
+    $TargetRoot = 'E:\ctools_test_archiv'
+}
 $MetadataFileName = '.junction.ini'
 
 # --- Plugin-API Helfer ---
