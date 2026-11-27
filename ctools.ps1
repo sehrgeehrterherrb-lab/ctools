@@ -352,7 +352,6 @@ $script:UpdateRunner = $null
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="125"/>
@@ -401,11 +400,8 @@ $script:UpdateRunner = $null
             <TabControl x:Name="RibbonTabs" BorderThickness="0" Background="#FFFFFF" Margin="6,4,6,0"/>
         </Border>
 
-        <!-- Zeile 2: Statistik-Kacheln -->
-        <WrapPanel x:Name="StatsPanel" Grid.Row="2" Margin="12,10,12,2" Visibility="Collapsed"/>
-
-        <!-- Zeile 3: Tabellen-Auswahlleiste -->
-        <DockPanel x:Name="SelectionBar" Grid.Row="3" Margin="12,6,12,2" Visibility="Collapsed">
+        <!-- Zeile 2: Tabellen-Auswahlleiste -->
+        <DockPanel x:Name="SelectionBar" Grid.Row="2" Margin="12,8,12,2" Visibility="Collapsed">
             <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
                 <Button x:Name="BtnSelectAll" Content="Alle auswählen" Style="{StaticResource HeaderBtn}" Margin="0,0,6,0"/>
                 <Button x:Name="BtnSelectNone" Content="Auswahl aufheben" Style="{StaticResource HeaderBtn}" Margin="0,0,10,0"/>
@@ -414,17 +410,35 @@ $script:UpdateRunner = $null
             <TextBlock x:Name="TxtToolHint" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="#64748B" FontSize="12"/>
         </DockPanel>
 
-        <!-- Zeile 4: Zentrale Tabelle -->
-        <Border Grid.Row="4" Margin="12,4,12,6" Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5">
-            <DataGrid x:Name="MainGrid" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
-                      IsReadOnly="False" HeadersVisibility="Column" GridLinesVisibility="Horizontal"
-                      HorizontalGridLinesBrush="#E2E8F0" RowBackground="#FFFFFF" AlternatingRowBackground="#F8FAFC"
-                      BorderThickness="0" Background="Transparent" SelectionMode="Extended"
-                      FontSize="12.5" RowHeight="28" ColumnHeaderHeight="30"/>
-        </Border>
+        <!-- Zeile 3: Zentrale Tabelle (links) + Infobereich mit Kacheln (rechts) -->
+        <Grid Grid.Row="3" Margin="12,4,12,6">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
 
-        <!-- Zeile 5: Fortschritt & Status -->
-        <Border Grid.Row="5" Margin="12,0,12,6" Padding="8,6" Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5">
+            <Border Grid.Column="0" Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5">
+                <DataGrid x:Name="MainGrid" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
+                          IsReadOnly="False" HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                          HorizontalGridLinesBrush="#E2E8F0" RowBackground="#FFFFFF" AlternatingRowBackground="#F8FAFC"
+                          BorderThickness="0" Background="Transparent" SelectionMode="Extended"
+                          FontSize="12.5" RowHeight="28" ColumnHeaderHeight="30"/>
+            </Border>
+
+            <Border x:Name="StatsSidebar" Grid.Column="1" Width="250" Margin="10,0,0,0" Visibility="Collapsed"
+                    Background="#F8FAFC" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5" Padding="8">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Top" Text="Informationen" FontSize="12" FontWeight="SemiBold"
+                               Foreground="#475569" Margin="2,0,0,8"/>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel x:Name="StatsPanel" Orientation="Vertical"/>
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+        </Grid>
+
+        <!-- Zeile 4: Fortschritt & Status -->
+        <Border Grid.Row="4" Margin="12,0,12,6" Padding="8,6" Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
@@ -438,8 +452,8 @@ $script:UpdateRunner = $null
             </Grid>
         </Border>
 
-        <!-- Zeile 6: Kompaktes Log -->
-        <Border Grid.Row="6" Margin="12,0,12,10" Background="#0F172A" CornerRadius="5" Padding="6">
+        <!-- Zeile 5: Kompaktes Log -->
+        <Border Grid.Row="5" Margin="12,0,12,10" Background="#0F172A" CornerRadius="5" Padding="6">
             <TextBox x:Name="TxtLog" IsReadOnly="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
                      Background="Transparent" Foreground="#E2E8F0" BorderThickness="0" FontFamily="Consolas" FontSize="11.5"
                      TextWrapping="NoWrap"/>
@@ -458,6 +472,7 @@ $btnOpenExplorer   = $window.FindName('BtnOpenExplorer')
 $btnSendTo         = $window.FindName('BtnSendTo')
 $btnUpdate         = $window.FindName('BtnUpdate')
 $ribbonTabs        = $window.FindName('RibbonTabs')
+$statsSidebar      = $window.FindName('StatsSidebar')
 $statsPanel        = $window.FindName('StatsPanel')
 $selectionBar      = $window.FindName('SelectionBar')
 $btnSelectAll      = $window.FindName('BtnSelectAll')
@@ -545,9 +560,10 @@ function Render-Stats {
     param([object[]]$Items)
     $statsPanel.Children.Clear()
     if ($null -eq $Items -or $Items.Count -eq 0) {
-        $statsPanel.Visibility = 'Collapsed'
+        $statsSidebar.Visibility = 'Collapsed'
         return
     }
+    $bc = New-Object System.Windows.Media.BrushConverter
     foreach ($item in $Items) {
         $tone = if ($item.PSObject.Properties['tone']) { [string]$item.tone } else { 'normal' }
         $accentHex = switch ($tone) {
@@ -556,24 +572,22 @@ function Render-Stats {
             'danger' { '#DC2626' }
             default  { '#2563EB' }
         }
-        $bc = New-Object System.Windows.Media.BrushConverter
         $card = New-Object System.Windows.Controls.Border
         $card.Background = $bc.ConvertFromString('#FFFFFF')
         $card.BorderBrush = $bc.ConvertFromString('#CBD5E1')
         $card.BorderThickness = New-Object System.Windows.Thickness(1)
         $card.CornerRadius = New-Object System.Windows.CornerRadius(6)
-        $card.Padding = New-Object System.Windows.Thickness(12, 8, 14, 8)
-        $card.Margin = New-Object System.Windows.Thickness(0, 0, 10, 6)
-        $card.MinWidth = 175
+        $card.Padding = New-Object System.Windows.Thickness(10, 8, 10, 8)
+        $card.Margin = New-Object System.Windows.Thickness(0, 0, 0, 8)
 
-        $outer = New-Object System.Windows.Controls.StackPanel
-        $outer.Orientation = 'Horizontal'
+        $outer = New-Object System.Windows.Controls.DockPanel
 
         $bar = New-Object System.Windows.Controls.Border
         $bar.Width = 4
         $bar.CornerRadius = New-Object System.Windows.CornerRadius(2)
         $bar.Background = $bc.ConvertFromString($accentHex)
         $bar.Margin = New-Object System.Windows.Thickness(0, 2, 10, 2)
+        [System.Windows.Controls.DockPanel]::SetDock($bar, 'Left')
         [void]$outer.Children.Add($bar)
 
         $stack = New-Object System.Windows.Controls.StackPanel
@@ -581,13 +595,16 @@ function Render-Stats {
         $lbl.Text = [string]$item.label
         $lbl.FontSize = 11.5
         $lbl.Foreground = $bc.ConvertFromString('#64748B')
+        $lbl.TextTrimming = 'CharacterEllipsis'
         [void]$stack.Children.Add($lbl)
 
         $val = New-Object System.Windows.Controls.TextBlock
         $val.Text = [string]$item.value
-        $val.FontSize = 17
+        $val.FontSize = 16
         $val.FontWeight = 'SemiBold'
         $val.Foreground = $bc.ConvertFromString('#0F172A')
+        $val.TextTrimming = 'CharacterEllipsis'
+        $val.ToolTip = [string]$item.value
         [void]$stack.Children.Add($val)
 
         if ($item.PSObject.Properties['sub'] -and $item.sub) {
@@ -595,6 +612,7 @@ function Render-Stats {
             $sub.Text = [string]$item.sub
             $sub.FontSize = 11
             $sub.Foreground = $bc.ConvertFromString('#64748B')
+            $sub.TextWrapping = 'Wrap'
             [void]$stack.Children.Add($sub)
         }
 
@@ -602,7 +620,7 @@ function Render-Stats {
         $card.Child = $outer
         [void]$statsPanel.Children.Add($card)
     }
-    $statsPanel.Visibility = 'Visible'
+    $statsSidebar.Visibility = 'Visible'
 }
 
 function Render-Table {
@@ -910,21 +928,37 @@ function Build-RibbonForTool {
     $script:ToolButtons[$Tool.Id] = $btnList
 
     $ribbonBar = New-Object System.Windows.Controls.WrapPanel
-    $ribbonBar.Margin = New-Object System.Windows.Thickness(4, 6, 4, 6)
+    $ribbonBar.Margin = New-Object System.Windows.Thickness(6, 6, 6, 4)
     $ribbonBar.Orientation = 'Horizontal'
 
+    # Harmonische Pastell-Palette zur klaren optischen Trennung der Ribbon-Gruppen
+    $pastelPalette = @(
+        @{ Bg = '#EFF6FF'; Border = '#BFDBFE'; Title = '#2563EB' } # Zartes Blau
+        @{ Bg = '#ECFDF5'; Border = '#A7F3D0'; Title = '#047857' } # Zartes Mint
+        @{ Bg = '#FFFBEB'; Border = '#FDE68A'; Title = '#B45309' } # Zartes Pfirsich/Amber
+        @{ Bg = '#F5F3FF'; Border = '#DDD6FE'; Title = '#6D28D9' } # Zartes Lavendel
+        @{ Bg = '#FDF2F8'; Border = '#FBCFE8'; Title = '#BE185D' } # Zartes Rosé
+    )
+    $grpIndex = 0
+
     foreach ($grp in $Tool.Ribbon) {
+        $pal = $pastelPalette[$grpIndex % $pastelPalette.Count]
+        $grpIndex++
+
         $grpBorder = New-Object System.Windows.Controls.Border
-        $grpBorder.BorderBrush = $bc.ConvertFromString('#E2E8F0')
-        $grpBorder.BorderThickness = New-Object System.Windows.Thickness(0, 0, 1, 0)
-        $grpBorder.Padding = New-Object System.Windows.Thickness(8, 2, 12, 2)
-        $grpBorder.Margin = New-Object System.Windows.Thickness(0, 0, 4, 0)
+        $grpBorder.Background = $bc.ConvertFromString($pal.Bg)
+        $grpBorder.BorderBrush = $bc.ConvertFromString($pal.Border)
+        $grpBorder.BorderThickness = New-Object System.Windows.Thickness(1)
+        $grpBorder.CornerRadius = New-Object System.Windows.CornerRadius(6)
+        $grpBorder.Padding = New-Object System.Windows.Thickness(8, 5, 8, 4)
+        $grpBorder.Margin = New-Object System.Windows.Thickness(0, 0, 8, 4)
 
         $grpDock = New-Object System.Windows.Controls.DockPanel
         $grpTitle = New-Object System.Windows.Controls.TextBlock
         $grpTitle.Text = [string]$grp.group
         $grpTitle.FontSize = 10.5
-        $grpTitle.Foreground = $bc.ConvertFromString('#64748B')
+        $grpTitle.FontWeight = 'SemiBold'
+        $grpTitle.Foreground = $bc.ConvertFromString($pal.Title)
         $grpTitle.HorizontalAlignment = 'Center'
         $grpTitle.Margin = New-Object System.Windows.Thickness(0, 4, 0, 0)
         [System.Windows.Controls.DockPanel]::SetDock($grpTitle, 'Bottom')
@@ -1234,7 +1268,7 @@ $ribbonTabs.add_SelectionChanged({
         $script:ActiveTool = $tool
         $txtToolHint.Text = $tool.Description
         $statsPanel.Children.Clear()
-        $statsPanel.Visibility = 'Collapsed'
+        $statsSidebar.Visibility = 'Collapsed'
         $mainGrid.Columns.Clear()
         $mainGrid.ItemsSource = $null
         $selectionBar.Visibility = 'Collapsed'
