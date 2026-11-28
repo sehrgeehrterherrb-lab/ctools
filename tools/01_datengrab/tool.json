@@ -65,14 +65,26 @@
           "default": 100,
           "min": 1,
           "max": 100000,
-          "width": 70
+          "width": 65
+        },
+        {
+          "type": "select",
+          "id": "fileTypeFilter",
+          "label": "Typ:",
+          "width": 165,
+          "options": [
+            { "value": "all",     "label": "Alle Dateien" },
+            { "value": "video",   "label": "Videos (.mp4/.mov/.mkv/.avi)" },
+            { "value": "graphic", "label": "GIMP & Grafik (.xcf/.psd/.tif)" },
+            { "value": "pdf",     "label": "PDF-Dateien (.pdf)" }
+          ]
         },
         {
           "type": "button",
           "id": "btnScanLarge",
           "label": "Große Dateien suchen",
           "action": "ScanLargeFiles",
-          "tooltip": "Sucht im aktuellen Ordner nach großen Dateien und gruppiert sie nach Ordner"
+          "tooltip": "Sucht im aktuellen Ordner nach großen Dateien inkl. Dateityp-Aufschlüsselung und Unterordner-Check"
         }
       ]
     }

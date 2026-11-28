@@ -258,7 +258,7 @@ function Render-State {
             @{ field = 'Copies';     header = 'Anzahl ✎';      width = 85; editable = $true }
             @{ field = 'TotalPages'; header = 'Druckseiten';   width = 90 }
             @{ field = 'FormatText'; header = 'Format (mm)';   width = 115 }
-            @{ field = 'SizeText';   header = 'Größe';         width = 80 }
+            @{ field = 'SizeText';   header = 'Größe';         width = 80; sortField = 'Bytes' }
             @{ field = 'Path';       header = 'Pfad';          width = 0 }
         )
         rows       = $rows.ToArray()

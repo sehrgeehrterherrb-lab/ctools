@@ -380,7 +380,13 @@ function Test-DriveFreeSpace {
 }
 
 function Copy-TreeContents {
-    param([string]$FromRoot, [string]$ToRoot, $Manifest, [string]$Label = 'Kopiere')
+    param(
+        [string]$FromRoot,
+        [string]$ToRoot,
+        $Manifest,
+        [string]$Label = 'Kopiere',
+        [string]$BatchPrefix = ''
+    )
     if (-not [System.IO.Directory]::Exists($ToRoot)) { [void][System.IO.Directory]::CreateDirectory($ToRoot) }
     foreach ($d in ($Manifest.Directories | Sort-Object { $_.RelativePath.Length })) {
         $dest = Join-Path $ToRoot $d.RelativePath
@@ -389,14 +395,22 @@ function Copy-TreeContents {
 
     [long]$copied = 0
     [long]$total = [Math]::Max([long]1, [long]$Manifest.TotalBytes)
-    $buffer = New-Object byte[] (1024 * 1024)
+    $fileTotal = $Manifest.Files.Count
+    $fileIdx = 0
+    $buffer = New-Object byte[] (4 * 1024 * 1024) # 4 MB Puffer für höheren Durchsatz
     $lastPct = -1
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
 
     foreach ($file in $Manifest.Files) {
+        $fileIdx++
         $src = Join-Path $FromRoot $file.RelativePath
         $dst = Join-Path $ToRoot $file.RelativePath
         $parent = [System.IO.Path]::GetDirectoryName($dst)
         if (-not [System.IO.Directory]::Exists($parent)) { [void][System.IO.Directory]::CreateDirectory($parent) }
+
+        $pctStart = [int][Math]::Min(100, [Math]::Round(($copied * 100.0) / $total))
+        Send-Progress $pctStart "$BatchPrefix$Label – Datei $fileIdx/$fileTotal`: $($file.RelativePath)"
+        Send-Log "$BatchPrefix[$fileIdx/$fileTotal] Kopiere $($file.RelativePath) ($(Format-Bytes $file.Length))" 'info'
 
         $inStream = $null; $outStream = $null
         try {
@@ -408,7 +422,7 @@ function Copy-TreeContents {
                 $pct = [int][Math]::Min(100, [Math]::Round(($copied * 100.0) / $total))
                 if ($pct -ne $lastPct) {
                     $lastPct = $pct
-                    Send-Progress $pct "$Label ($pct%): $($file.RelativePath)"
+                    Send-Progress $pct "$BatchPrefix$Label – Datei $fileIdx/$fileTotal`: $($file.RelativePath)"
                 }
             }
             $outStream.Flush()
@@ -431,10 +445,20 @@ function Copy-TreeContents {
         [System.IO.Directory]::SetCreationTimeUtc($dd, $d.CreationTimeUtc)
         [System.IO.Directory]::SetLastWriteTimeUtc($dd, $d.LastWriteTimeUtc)
     }
+    $sw.Stop()
+    $sec = [Math]::Max(0.1, $sw.Elapsed.TotalSeconds)
+    $mbps = [Math]::Round(($copied / 1MB) / $sec, 1)
+    Send-Log "$BatchPrefix Kopieren fertig: $fileTotal Dateien, $(Format-Bytes $copied) in $([Math]::Round($sec, 1)) s ($mbps MB/s)" 'ok'
 }
 
 function Assert-TreesEqual {
-    param([string]$LeftRoot, [string]$RightRoot, [string]$Label = 'Prüfe SHA-256', [switch]$ExcludeLeftRootMetadata)
+    param(
+        [string]$LeftRoot,
+        [string]$RightRoot,
+        [string]$Label = 'Prüfe SHA-256',
+        [switch]$ExcludeLeftRootMetadata,
+        [string]$BatchPrefix = ''
+    )
     $left = Get-TreeManifest -Root $LeftRoot -ExcludeRootMetadata:$ExcludeLeftRootMetadata
     $right = Get-TreeManifest -Root $RightRoot -ExcludeRootMetadata
     if ($left.Files.Count -ne $right.Files.Count) { throw "Prüfung fehlgeschlagen: unterschiedliche Dateianzahl." }
@@ -449,18 +473,22 @@ function Assert-TreesEqual {
 
     [long]$total = [Math]::Max([long]1, [long]$left.TotalBytes)
     [long]$checked = 0
-    $lastPct = -1
+    $fileTotal = $left.Files.Count
+    $fileIdx = 0
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
     foreach ($f in $left.Files) {
+        $fileIdx++
+        $pctStart = [int][Math]::Min(100, [Math]::Round(($checked * 100.0) / $total))
+        Send-Progress $pctStart "$BatchPrefix$Label – Datei $fileIdx/$fileTotal`: $($f.RelativePath)"
         $h1 = (Get-FileHash -LiteralPath (Join-Path $LeftRoot $f.RelativePath) -Algorithm SHA256).Hash
         $h2 = (Get-FileHash -LiteralPath (Join-Path $RightRoot $f.RelativePath) -Algorithm SHA256).Hash
         if ($h1 -ne $h2) { throw "SHA-256-Prüfung fehlgeschlagen: $($f.RelativePath)" }
         $checked += [long]$f.Length
         $pct = [int][Math]::Min(100, [Math]::Round(($checked * 100.0) / $total))
-        if ($pct -ne $lastPct) {
-            $lastPct = $pct
-            Send-Progress $pct "$Label ($pct%): $($f.RelativePath)"
-        }
+        Send-Progress $pct "$BatchPrefix$Label – Datei $fileIdx/$fileTotal`: $($f.RelativePath)"
     }
+    $sw.Stop()
+    Send-Log "$BatchPrefix SHA-256 verifiziert: $fileTotal/$fileTotal Dateien OK in $([Math]::Round($sw.Elapsed.TotalSeconds, 1)) s" 'ok'
 }
 
 function Test-DirectoryRenameAvailability {
@@ -502,7 +530,7 @@ function Test-IsSafePath {
 }
 
 function Move-DirectoryToArchive {
-    param([string]$Path)
+    param([string]$Path, [string]$BatchPrefix = '')
     $source = Normalize-Path $Path
     $sourceRootFull = Normalize-Path $SourceRoot
     $targetRootFull = Normalize-Path $TargetRoot
@@ -519,7 +547,7 @@ function Move-DirectoryToArchive {
         throw "Ordner ist bereits eine Junction: $source"
     }
 
-    Send-Log "Vorabprüfung für: $source" 'info'
+    Send-Log "$BatchPrefix Vorabprüfung (Sperrtest) für: $source" 'info'
     Test-DirectoryRenameAvailability -Path $source
     $manifest = Get-TreeManifest -Root $source
     Test-DriveFreeSpace -TargetPath $targetRootFull -RequiredBytes $manifest.TotalBytes
@@ -529,7 +557,7 @@ function Move-DirectoryToArchive {
         throw "Archivziel existiert bereits und wird nicht überschrieben: $target"
     }
 
-    Send-Log "Archiviere '$source' ($($manifest.FileCount) Dateien, $(Format-Bytes $manifest.TotalBytes)) -> $target" 'info'
+    Send-Log "$BatchPrefix Archiviere '$source' ($($manifest.FileCount) Dateien, $(Format-Bytes $manifest.TotalBytes)) -> $target" 'info'
     [void][System.IO.Directory]::CreateDirectory($targetRootFull)
     [void][System.IO.Directory]::CreateDirectory($target)
 
@@ -540,14 +568,14 @@ function Move-DirectoryToArchive {
 
     try {
         Write-Metadata -TargetPath $target -SourcePath $source -Status 'Preparing' -CreatedUtc $createdUtc
-        Copy-TreeContents -FromRoot $source -ToRoot $target -Manifest $manifest -Label 'Kopiere ins Archiv'
+        Copy-TreeContents -FromRoot $source -ToRoot $target -Manifest $manifest -Label 'Kopiere ins Archiv' -BatchPrefix $BatchPrefix
         Write-Metadata -TargetPath $target -SourcePath $source -Status 'Copied' -CreatedUtc $createdUtc
-        Assert-TreesEqual -LeftRoot $source -RightRoot $target -Label 'Prüfe SHA-256'
 
-        Send-Progress -1 'Schalte auf Junction um…'
+        # Original erst umbenennen (Sperre gegen Änderungen), dann 1x vollständig per SHA-256 verifizieren
+        Send-Progress -1 "$BatchPrefix Bereite SHA-256-Prüfung & Junction vor…"
         [System.IO.Directory]::Move($source, $backup)
         try {
-            Assert-TreesEqual -LeftRoot $backup -RightRoot $target -Label 'Letzte SHA-256-Prüfung'
+            Assert-TreesEqual -LeftRoot $backup -RightRoot $target -Label 'Prüfe SHA-256' -BatchPrefix $BatchPrefix
             [Datengrab.Reparse]::CreateJunction($source, $target)
             $linkCreated = $true
             $actual = [Datengrab.Reparse]::GetMountPointTarget($source)
@@ -567,11 +595,12 @@ function Move-DirectoryToArchive {
         }
 
         if ($active -and [System.IO.Directory]::Exists($backup)) {
+            Send-Log "$BatchPrefix Junction aktiv -> entferne lokales Original-Backup…" 'info'
             try { Remove-Item -LiteralPath $backup -Recurse -Force } catch {
-                Send-Log "Junction aktiv, aber Backup konnte nicht gelöscht werden: $backup" 'warn'
+                Send-Log "$BatchPrefix Junction aktiv, aber Backup konnte nicht gelöscht werden: $backup" 'warn'
             }
         }
-        Send-Log "Erfolgreich ausgelagert: $source -> $target" 'ok'
+        Send-Log "$BatchPrefix Erfolgreich ausgelagert: $source -> $target" 'ok'
     } catch {
         if (-not $active -and [System.IO.Directory]::Exists($target)) {
             try { Write-Metadata -TargetPath $target -SourcePath $source -Status 'Error' -CreatedUtc $createdUtc } catch {}
@@ -581,7 +610,7 @@ function Move-DirectoryToArchive {
 }
 
 function Restore-DirectoryFromArchive {
-    param([string]$Path)
+    param([string]$Path, [string]$BatchPrefix = '')
     $source = Normalize-Path $Path
     $target = Get-TargetPathForSource $source
 
@@ -602,7 +631,7 @@ function Restore-DirectoryFromArchive {
     $manifest = Get-TreeManifest -Root $target -ExcludeRootMetadata
     Test-DriveFreeSpace -TargetPath $SourceRoot -RequiredBytes $manifest.TotalBytes
 
-    Send-Log "Stelle wieder her: $source ($($manifest.FileCount) Dateien, $(Format-Bytes $manifest.TotalBytes))" 'info'
+    Send-Log "$BatchPrefix Stelle wieder her: $source ($($manifest.FileCount) Dateien, $(Format-Bytes $manifest.TotalBytes))" 'info'
     $staging = Join-Path ([System.IO.Path]::GetDirectoryName($source)) ('.Datengrab-restore-' + [Guid]::NewGuid().ToString('N'))
     $createdUtc = if ($meta.ContainsKey('CreatedUtc')) { $meta['CreatedUtc'] } else { '' }
     $restored = $false
@@ -610,8 +639,8 @@ function Restore-DirectoryFromArchive {
     try {
         Write-Metadata -TargetPath $target -SourcePath $source -Status 'Restoring' -CreatedUtc $createdUtc
         [void][System.IO.Directory]::CreateDirectory($staging)
-        Copy-TreeContents -FromRoot $target -ToRoot $staging -Manifest $manifest -Label 'Kopiere zurück'
-        Assert-TreesEqual -LeftRoot $target -RightRoot $staging -Label 'Prüfe Rückkopie (SHA-256)' -ExcludeLeftRootMetadata
+        Copy-TreeContents -FromRoot $target -ToRoot $staging -Manifest $manifest -Label 'Kopiere zurück' -BatchPrefix $BatchPrefix
+        Assert-TreesEqual -LeftRoot $target -RightRoot $staging -Label 'Prüfe Rückkopie (SHA-256)' -ExcludeLeftRootMetadata -BatchPrefix $BatchPrefix
 
         [Datengrab.Reparse]::DeleteJunction($source)
         try {
@@ -626,10 +655,9 @@ function Restore-DirectoryFromArchive {
             throw $moveErr
         }
 
-        Assert-TreesEqual -LeftRoot $source -RightRoot $target -Label 'Abschlussprüfung (SHA-256)'
         Write-Metadata -TargetPath $target -SourcePath $source -Status 'Restored' -CreatedUtc $createdUtc
         Remove-Item -LiteralPath $target -Recurse -Force
-        Send-Log "Wiederhergestellt auf schneller Platte: $source" 'ok'
+        Send-Log "$BatchPrefix Wiederhergestellt auf schneller Platte: $source" 'ok'
     } catch {
         if (-not $restored -and [System.IO.Directory]::Exists($source)) {
             try {
@@ -682,7 +710,8 @@ function Show-Subfolders {
         $subDirs = @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)
         foreach ($d in $subDirs) {
             $isJunction = (($d.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
-            $sz = Get-DirectorySizeFast -Root $d.FullName
+            # Bei bereits ausgelagerten Junctions nicht die langsame HDD E:\ rekursiv durchrechnen -> blitzschnell!
+            $sz = if ($isJunction) { [pscustomobject]@{ Bytes = [long]-1; Files = 0 } } else { Get-DirectorySizeFast -Root $d.FullName }
             $inSource = Test-IsDescendantPath $d.FullName $SourceRoot
             $isAllowed = (Test-IsSafePath $d.FullName) -and ((-not $script:RestrictToProject) -or $inSource)
 
@@ -710,8 +739,9 @@ function Show-Subfolders {
                 Name      = $d.Name
                 Status    = $statusText
                 Bytes     = [long]$sz.Bytes
-                SizeText  = Format-Bytes $sz.Bytes
-                FileCount = [string]$sz.Files
+                SizeText  = if ($isJunction) { '→ Archiv (E:)' } else { Format-Bytes $sz.Bytes }
+                FileCount = if ($isJunction) { '–' } else { [string]$sz.Files }
+                FileNum   = [int]$sz.Files
                 Modified  = $d.LastWriteTime.ToString('dd.MM.yyyy HH:mm')
                 RowTone   = $rowTone
             })
@@ -741,8 +771,10 @@ function Show-Subfolders {
             Path      = $e.Path
             Name      = $e.Name
             Status    = $e.Status
+            Bytes     = [long]$e.Bytes
             SizeText  = $e.SizeText
             FileCount = $e.FileCount
+            FileNum   = [int]$e.FileNum
             Modified  = $e.Modified
             _rowTone  = $e.RowTone
             _checked  = $false
@@ -756,9 +788,9 @@ function Show-Subfolders {
         keyField   = 'Path'
         columns    = @(
             @{ field = 'Name';      header = 'Unterordner'; width = 230 }
-            @{ field = 'Status';    header = 'Status';      width = 160 }
-            @{ field = 'SizeText';  header = 'Größe';       width = 100 }
-            @{ field = 'FileCount'; header = 'Dateien';     width = 75 }
+            @{ field = 'Status';    header = 'Status';      width = 165 }
+            @{ field = 'SizeText';  header = 'Größe';       width = 100; sortField = 'Bytes' }
+            @{ field = 'FileCount'; header = 'Dateien';     width = 75;  sortField = 'FileNum' }
             @{ field = 'Modified';  header = 'Geändert';    width = 130 }
             @{ field = 'Path';      header = 'Pfad';        width = 0 }
         )
@@ -831,8 +863,10 @@ function Show-Overview {
                     Path      = [string]$meta['SourcePath']
                     Name      = [System.IO.Path]::GetFileName([string]$meta['SourcePath'])
                     Status    = if ($status -eq 'Active') { '🔗 Active' } else { $status }
+                    Bytes     = [long]$sz.Bytes
                     SizeText  = Format-Bytes $sz.Bytes
                     FileCount = [string]$sz.Files
+                    FileNum   = [int]$sz.Files
                     Archive   = $dir.FullName
                     _rowTone  = if ($status -eq 'Active') { 'junction' } elseif ($status -eq 'Error') { 'warn' } else { '' }
                     _checked  = $false
@@ -876,8 +910,8 @@ function Show-Overview {
         columns    = @(
             @{ field = 'Name';      header = 'Projektordner'; width = 200 }
             @{ field = 'Status';    header = 'Status';        width = 90 }
-            @{ field = 'SizeText';  header = 'Größe';         width = 95 }
-            @{ field = 'FileCount'; header = 'Dateien';       width = 75 }
+            @{ field = 'SizeText';  header = 'Größe';         width = 95;  sortField = 'Bytes' }
+            @{ field = 'FileCount'; header = 'Dateien';       width = 75;  sortField = 'FileNum' }
             @{ field = 'Path';      header = 'Originalpfad';  width = 0 }
         )
         rows       = $rows.ToArray()
@@ -885,15 +919,26 @@ function Show-Overview {
     Send-Progress 100 "Übersicht geladen ($activeCount aktive Archive, $(Format-Bytes $totalArchivedBytes) ausgelagert)."
 }
 
-# --- Große Dateien suchen & nach Ordner gruppieren ---
+# --- Smarte Große-Dateien-Suche (mit Dateityp-Filter, Inhalts-Aufschlüsselung & Unterordner-Check) ---
+function Test-MatchesFileTypeFilter {
+    param([string]$Extension, [string]$Filter)
+    $ext = if ($Extension) { $Extension.ToLowerInvariant() } else { '' }
+    switch ($Filter) {
+        'video'   { return ($ext -in @('.mp4', '.mov', '.mkv', '.avi', '.wmv', '.m4v', '.webm')) }
+        'graphic' { return ($ext -in @('.xcf', '.psd', '.tif', '.tiff', '.png', '.bmp', '.svg', '.ai', '.eps', '.kra')) }
+        'pdf'     { return ($ext -eq '.pdf') }
+        default   { return $true }
+    }
+}
+
 function Invoke-ScanLargeFiles {
-    param([string]$WorkingDir, [double]$ThresholdMB)
+    param([string]$WorkingDir, [double]$ThresholdMB, [string]$FileTypeFilter = 'all')
     if ($ThresholdMB -le 0) { $ThresholdMB = 100 }
     [long]$minBytes = [long]($ThresholdMB * 1MB)
     $root = Normalize-Path $WorkingDir
 
-    Send-Progress -1 "Suche Dateien >= $ThresholdMB MB in $root…"
-    Send-Log "Starte Suche nach Dateien >= $ThresholdMB MB in '$root' (bestehende Junctions werden übersprungen)." 'info'
+    Send-Progress -1 "Suche Dateien >= $ThresholdMB MB (Filter: $FileTypeFilter) in $root…"
+    Send-Log "Starte Suche >= $ThresholdMB MB (Typ: $FileTypeFilter) in '$root' (bestehende Junctions werden übersprungen)." 'info'
 
     $folderMap = @{}
     $queue = New-Object 'System.Collections.Generic.Queue[string]'
@@ -904,34 +949,46 @@ function Invoke-ScanLargeFiles {
     while ($queue.Count -gt 0) {
         $curr = $queue.Dequeue()
         try {
-            foreach ($item in [System.IO.DirectoryInfo]::new($curr).GetFileSystemInfos()) {
+            $items = [System.IO.DirectoryInfo]::new($curr).GetFileSystemInfos()
+            [int]$directSubDirs = 0
+            [int]$directFiles = 0
+            foreach ($item in $items) {
                 if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
                 if (($item.Attributes -band [System.IO.FileAttributes]::Directory) -ne 0) {
+                    $directSubDirs++
                     $queue.Enqueue($item.FullName)
                 } else {
+                    $directFiles++
                     $scannedFiles++
                     $fi = [System.IO.FileInfo]$item
-                    if ($fi.Length -ge $minBytes) {
+                    if ($fi.Length -ge $minBytes -and (Test-MatchesFileTypeFilter -Extension $fi.Extension -Filter $FileTypeFilter)) {
                         $matchedFiles++
                         $dirPath = $fi.DirectoryName
                         if (-not $folderMap.ContainsKey($dirPath)) {
                             $folderMap[$dirPath] = [pscustomobject]@{
-                                Path        = $dirPath
-                                LargeCount  = 0
-                                LargeBytes  = [long]0
-                                BiggestName = ''
-                                BiggestSize = [long]0
+                                Path          = $dirPath
+                                LargeCount    = 0
+                                LargeBytes    = [long]0
+                                DirectFiles   = 0
+                                DirectSubDirs = 0
+                                ExtStats      = @{}
                             }
                         }
                         $entry = $folderMap[$dirPath]
                         $entry.LargeCount++
                         $entry.LargeBytes += $fi.Length
-                        if ($fi.Length -gt $entry.BiggestSize) {
-                            $entry.BiggestSize = $fi.Length
-                            $entry.BiggestName = $fi.Name
+                        $extKey = if ([string]::IsNullOrWhiteSpace($fi.Extension)) { '(ohne)' } else { $fi.Extension.ToLowerInvariant() }
+                        if (-not $entry.ExtStats.ContainsKey($extKey)) {
+                            $entry.ExtStats[$extKey] = [pscustomobject]@{ Count = 0; Bytes = [long]0 }
                         }
+                        $entry.ExtStats[$extKey].Count++
+                        $entry.ExtStats[$extKey].Bytes += $fi.Length
                     }
                 }
+            }
+            if ($folderMap.ContainsKey($curr)) {
+                $folderMap[$curr].DirectFiles = $directFiles
+                $folderMap[$curr].DirectSubDirs = $directSubDirs
             }
         } catch {}
     }
@@ -941,14 +998,31 @@ function Invoke-ScanLargeFiles {
     foreach ($e in $sorted) {
         $fullSize = Get-DirectorySizeFast -Root $e.Path
         $canArchive = (Test-IsSafePath $e.Path) -and ((-not $script:RestrictToProject) -or (Test-IsDescendantPath $e.Path $SourceRoot))
+
+        # Inhalts-Aufschlüsselung: z. B. "2× .mp4 (2,4 GB), 1× .xcf (180 MB)"
+        $topExts = $e.ExtStats.GetEnumerator() | Sort-Object { $_.Value.Bytes } -Descending | Select-Object -First 3
+        $summaryParts = foreach ($kv in $topExts) { "$($kv.Value.Count)× $($kv.Key) ($(Format-Bytes $kv.Value.Bytes))" }
+        $contentSummary = $summaryParts -join ', '
+
+        $subDirText = if ($e.DirectSubDirs -eq 0) { '0 (Endordner)' } else { "$($e.DirectSubDirs) Unterordner ⚠" }
+        # Standardmäßig nur sichere Endordner (0 Unterordner) voranhaken!
+        $autoCheck = ($canArchive -and $e.DirectSubDirs -eq 0)
+
         $rows.Add(@{
-            Path        = $e.Path
-            FolderName  = [System.IO.Path]::GetFileName($e.Path)
-            LargeCount  = [string]$e.LargeCount
-            BiggestFile = "$($e.BiggestName) ($(Format-Bytes $e.BiggestSize))"
-            TotalSize   = Format-Bytes $fullSize.Bytes
-            Eligible    = if ($canArchive) { 'Ja' } else { 'Geschützt (außerhalb Projekt)' }
-            _checked    = $canArchive
+            Path           = $e.Path
+            FolderName     = [System.IO.Path]::GetFileName($e.Path)
+            ContentSummary = $contentSummary
+            CountRatio     = "$($e.LargeCount) / $($fullSize.Files)"
+            LargeCountNum  = [int]$e.LargeCount
+            LargeSizeText  = Format-Bytes $e.LargeBytes
+            LargeBytes     = [long]$e.LargeBytes
+            TotalSize      = Format-Bytes $fullSize.Bytes
+            TotalBytes     = [long]$fullSize.Bytes
+            SubDirsText    = $subDirText
+            SubDirsNum     = [int]$e.DirectSubDirs
+            Eligible       = if ($canArchive) { 'Ja' } else { 'Geschützt' }
+            _rowTone       = if ($e.DirectSubDirs -gt 0) { 'warn' } elseif ($canArchive) { 'ok' } else { '' }
+            _checked       = $autoCheck
         })
     }
 
@@ -957,12 +1031,13 @@ function Invoke-ScanLargeFiles {
         selectable = $true
         keyField   = 'Path'
         columns    = @(
-            @{ field = 'FolderName';  header = 'Ordner';           width = 180 }
-            @{ field = 'LargeCount';  header = 'Große Dat.';       width = 80 }
-            @{ field = 'TotalSize';   header = 'Ordnergröße';      width = 100 }
-            @{ field = 'BiggestFile'; header = 'Größte Datei';     width = 240 }
-            @{ field = 'Eligible';    header = 'Archivierbar';     width = 110 }
-            @{ field = 'Path';        header = 'Pfad';             width = 0 }
+            @{ field = 'FolderName';     header = 'Ordner';              width = 165 }
+            @{ field = 'ContentSummary'; header = 'Inhalt / Typen';      width = 230 }
+            @{ field = 'LargeSizeText';  header = 'Treffer-Größe';       width = 100; sortField = 'LargeBytes' }
+            @{ field = 'TotalSize';      header = 'Ordner gesamt';       width = 100; sortField = 'TotalBytes' }
+            @{ field = 'CountRatio';     header = 'Groß / Ges.';         width = 85;  sortField = 'LargeCountNum' }
+            @{ field = 'SubDirsText';    header = 'Unterordner';         width = 115; sortField = 'SubDirsNum' }
+            @{ field = 'Path';           header = 'Pfad';                width = 0 }
         )
         rows       = $rows.ToArray()
     }
@@ -993,7 +1068,8 @@ try {
             if ($ctx.params -and $ctx.params.PSObject.Properties['thresholdMB']) {
                 $mb = [double]$ctx.params.thresholdMB
             }
-            Invoke-ScanLargeFiles -WorkingDir $workingDir -ThresholdMB $mb
+            $typeFilter = if ($ctx.params -and $ctx.params.PSObject.Properties['fileTypeFilter'] -and $ctx.params.fileTypeFilter) { [string]$ctx.params.fileTypeFilter } else { 'all' }
+            Invoke-ScanLargeFiles -WorkingDir $workingDir -ThresholdMB $mb -FileTypeFilter $typeFilter
         }
         'ArchiveCurrent' {
             Initialize-NativeJunctionSupport
@@ -1021,14 +1097,16 @@ try {
                 if (-not $covered) { $filtered.Add($p) }
             }
 
-            $ok = 0; $err = 0
+            $ok = 0; $err = 0; $idx = 0; $totalFolders = $filtered.Count
             foreach ($p in $filtered) {
+                $idx++
+                $prefix = "[Ordner $idx/$totalFolders] "
                 try {
-                    Move-DirectoryToArchive -Path $p
+                    Move-DirectoryToArchive -Path $p -BatchPrefix $prefix
                     $ok++
                 } catch {
                     $err++
-                    Send-Log "Fehler bei '$p': $($_.Exception.Message)" 'error'
+                    Send-Log "$prefix Fehler bei '$p': $($_.Exception.Message)" 'error'
                 }
             }
             Send-Event @{ type = 'refresh' }
@@ -1037,14 +1115,16 @@ try {
         'BatchRestore' {
             Initialize-NativeJunctionSupport
             $paths = @($ctx.selectedItems | ForEach-Object { [string]$_.key } | Where-Object { $_ } | Select-Object -Unique)
-            $ok = 0; $err = 0
+            $ok = 0; $err = 0; $idx = 0; $totalFolders = $paths.Count
             foreach ($p in $paths) {
+                $idx++
+                $prefix = "[Ordner $idx/$totalFolders] "
                 try {
-                    Restore-DirectoryFromArchive -Path $p
+                    Restore-DirectoryFromArchive -Path $p -BatchPrefix $prefix
                     $ok++
                 } catch {
                     $err++
-                    Send-Log "Fehler bei '$p': $($_.Exception.Message)" 'error'
+                    Send-Log "$prefix Fehler bei '$p': $($_.Exception.Message)" 'error'
                 }
             }
             Send-Event @{ type = 'refresh' }

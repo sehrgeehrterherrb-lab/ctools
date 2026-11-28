@@ -173,43 +173,12 @@ function Resolve-InitialWorkingDir {
     return $script:AppRoot
 }
 
-function Get-AppVersionInfo {
-    $verFile = Join-Path $script:AppRoot 'VERSION'
-    $ver = '0.0.0'
-    if ([System.IO.File]::Exists($verFile)) {
-        $raw = ([System.IO.File]::ReadAllText($verFile, [System.Text.Encoding]::UTF8)).Trim()
-        if (-not [string]::IsNullOrWhiteSpace($raw)) { $ver = $raw }
-    }
-    $commit = ''
-    $isGit = [System.IO.Directory]::Exists((Join-Path $script:AppRoot '.git'))
-    if ($isGit -and (Get-Command 'git' -ErrorAction SilentlyContinue)) {
-        try {
-            $psi = New-Object System.Diagnostics.ProcessStartInfo
-            $psi.FileName = 'git'
-            $psi.Arguments = 'rev-parse --short HEAD'
-            $psi.WorkingDirectory = $script:AppRoot
-            $psi.UseShellExecute = $false
-            $psi.CreateNoWindow = $true
-            $psi.RedirectStandardOutput = $true
-            $p = [System.Diagnostics.Process]::Start($psi)
-            $out = $p.StandardOutput.ReadToEnd().Trim()
-            $p.WaitForExit(2000) | Out-Null
-            if ($p.ExitCode -eq 0 -and $out) { $commit = $out }
-        } catch {}
-    }
-    return [pscustomobject]@{
-        Version = $ver
-        Commit  = $commit
-        IsGit   = $isGit
-        Display = if ($commit) { "v$ver ($commit)" } else { "v$ver" }
-    }
-}
-
 function Invoke-GitSync {
     param([string]$Arguments)
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = 'git'
-    $psi.Arguments = $Arguments
+    # safe.directory=* verhindert "dubious ownership" bei Nutzung unter einem zweiten Windows-Benutzerkonto
+    $psi.Arguments = '-c safe.directory=* ' + $Arguments
     $psi.WorkingDirectory = $script:AppRoot
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
@@ -225,6 +194,29 @@ function Invoke-GitSync {
         ExitCode = $p.ExitCode
         Stdout   = $stdout.Trim()
         Stderr   = $stderr.Trim()
+    }
+}
+
+function Get-AppVersionInfo {
+    $verFile = Join-Path $script:AppRoot 'VERSION'
+    $ver = '0.0.0'
+    if ([System.IO.File]::Exists($verFile)) {
+        $raw = ([System.IO.File]::ReadAllText($verFile, [System.Text.Encoding]::UTF8)).Trim()
+        if (-not [string]::IsNullOrWhiteSpace($raw)) { $ver = $raw }
+    }
+    $commit = ''
+    $isGit = [System.IO.Directory]::Exists((Join-Path $script:AppRoot '.git'))
+    if ($isGit -and (Get-Command 'git' -ErrorAction SilentlyContinue)) {
+        try {
+            $res = Invoke-GitSync 'rev-parse --short HEAD'
+            if ($res.ExitCode -eq 0 -and $res.Stdout) { $commit = $res.Stdout }
+        } catch {}
+    }
+    return [pscustomobject]@{
+        Version = $ver
+        Commit  = $commit
+        IsGit   = $isGit
+        Display = if ($commit) { "v$ver ($commit)" } else { "v$ver" }
     }
 }
 
@@ -354,7 +346,7 @@ $script:UpdateRunner = $null
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="125"/>
+            <RowDefinition x:Name="LogRow" Height="130"/>
         </Grid.RowDefinitions>
 
         <!-- Zeile 0: Kopfzeile mit Arbeitsverzeichnis, Version, SendTo, Update -->
@@ -373,6 +365,8 @@ $script:UpdateRunner = $null
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
                     <Button x:Name="BtnToggleTree" Content="Baum" Style="{StaticResource HeaderBtn}"
                             Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569" ToolTip="Ordnerbaum links ein- oder ausblenden"/>
+                    <Button x:Name="BtnToggleLog" Content="Konsole" Style="{StaticResource HeaderBtn}"
+                            Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569" ToolTip="Konsolen-Log unten ein- oder ausblenden"/>
                     <Button x:Name="BtnSendTo" Content="SendTo einrichten" Style="{StaticResource HeaderBtn}"
                             Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569" ToolTip="Verknüpfung im Windows Senden-an-Menü anlegen"/>
                     <Button x:Name="BtnUpdate" Content="Update prüfen" Style="{StaticResource HeaderBtn}"
@@ -474,6 +468,7 @@ $script:UpdateRunner = $null
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="220"/>
+                    <ColumnDefinition Width="46"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <Border x:Name="StatusFolderBorder" Grid.Column="0" CornerRadius="4" Padding="8,3" Margin="0,0,10,0"
@@ -481,14 +476,15 @@ $script:UpdateRunner = $null
                     <TextBlock x:Name="TxtStatusFolder" Text="Lokaler Ordner (schnelle Platte)" Foreground="#166534" FontWeight="SemiBold" FontSize="11.5"/>
                 </Border>
                 <TextBlock x:Name="TxtStatus" Grid.Column="1" Text="Bereit." VerticalAlignment="Center" Foreground="#334155" FontSize="12.5" TextTrimming="CharacterEllipsis"/>
-                <ProgressBar x:Name="MainProgress" Grid.Column="2" Height="16" Minimum="0" Maximum="100" Value="0" Margin="10,0,8,0" VerticalAlignment="Center"/>
-                <Button x:Name="BtnCancel" Grid.Column="3" Content="Abbrechen" Style="{StaticResource HeaderBtn}"
+                <ProgressBar x:Name="MainProgress" Grid.Column="2" Height="16" Minimum="0" Maximum="100" Value="0" Margin="10,0,6,0" VerticalAlignment="Center"/>
+                <TextBlock x:Name="TxtProgressPct" Grid.Column="3" Text="" VerticalAlignment="Center" HorizontalAlignment="Right" Foreground="#334155" FontWeight="SemiBold" FontSize="12" Margin="0,0,6,0"/>
+                <Button x:Name="BtnCancel" Grid.Column="4" Content="Abbrechen" Style="{StaticResource HeaderBtn}"
                         Background="#FEE2E2" Foreground="#991B1B" BorderBrush="#FCA5A5" Visibility="Collapsed"/>
             </Grid>
         </Border>
 
         <!-- Zeile 5: Kompaktes Log -->
-        <Border Grid.Row="5" Margin="12,0,12,10" Background="#0F172A" CornerRadius="5" Padding="6">
+        <Border x:Name="LogBorder" Grid.Row="5" Margin="12,0,12,10" Background="#0F172A" CornerRadius="5" Padding="6">
             <TextBox x:Name="TxtLog" IsReadOnly="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
                      Background="Transparent" Foreground="#E2E8F0" BorderThickness="0" FontFamily="Consolas" FontSize="11.5"
                      TextWrapping="NoWrap"/>
@@ -508,6 +504,7 @@ $btnUp              = $window.FindName('BtnUp')
 $btnBrowse          = $window.FindName('BtnBrowse')
 $btnOpenExplorer    = $window.FindName('BtnOpenExplorer')
 $btnToggleTree      = $window.FindName('BtnToggleTree')
+$btnToggleLog       = $window.FindName('BtnToggleLog')
 $btnSendTo          = $window.FindName('BtnSendTo')
 $btnUpdate          = $window.FindName('BtnUpdate')
 $ribbonTabs         = $window.FindName('RibbonTabs')
@@ -528,9 +525,12 @@ $mainGrid           = $window.FindName('MainGrid')
 $statusFolderBorder = $window.FindName('StatusFolderBorder')
 $txtStatusFolder    = $window.FindName('TxtStatusFolder')
 $txtStatus          = $window.FindName('TxtStatus')
-$mainProgress      = $window.FindName('MainProgress')
-$btnCancel         = $window.FindName('BtnCancel')
-$txtLog            = $window.FindName('TxtLog')
+$mainProgress       = $window.FindName('MainProgress')
+$txtProgressPct     = $window.FindName('TxtProgressPct')
+$btnCancel          = $window.FindName('BtnCancel')
+$logRow             = $window.FindName('LogRow')
+$logBorder          = $window.FindName('LogBorder')
+$txtLog             = $window.FindName('TxtLog')
 
 $window.Title = "ctools $($script:VersionInfo.Display)"
 $icoFile = Join-Path $script:AppRoot 'ctools.ico'
@@ -691,8 +691,17 @@ function Render-Table {
     $colTone = New-Object System.Data.DataColumn('_rowTone', [string])
     [void]$dt.Columns.Add($colTone)
 
+    $sortFieldsAdded = New-Object 'System.Collections.Generic.HashSet[string]'
     foreach ($c in $columns) {
-        [void]$dt.Columns.Add([string]$c.field, [string])
+        $colType = if ($c.PSObject.Properties['type'] -and $c.type -eq 'number') { [double] } else { [string] }
+        [void]$dt.Columns.Add([string]$c.field, $colType)
+        if ($c.PSObject.Properties['sortField'] -and $c.sortField) {
+            $sf = [string]$c.sortField
+            if (-not $dt.Columns.Contains($sf)) {
+                [void]$dt.Columns.Add($sf, [double])
+                [void]$sortFieldsAdded.Add($sf)
+            }
+        }
     }
 
     $idx = 0
@@ -706,11 +715,26 @@ function Render-Table {
         }
         foreach ($c in $columns) {
             $f = [string]$c.field
+            $isNum = ($c.PSObject.Properties['type'] -and $c.type -eq 'number')
             if ($r.PSObject.Properties[$f] -and $null -ne $r.$f) {
-                $dr[$f] = [string]$r.$f
+                if ($isNum) {
+                    $numVal = 0.0
+                    if ([double]::TryParse(([string]$r.$f).Replace(',', '.'), [System.Globalization.NumberStyles]::Any, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$numVal)) {
+                        $dr[$f] = $numVal
+                    } else { $dr[$f] = 0.0 }
+                } else {
+                    $dr[$f] = [string]$r.$f
+                }
             } else {
-                $dr[$f] = ''
+                $dr[$f] = if ($isNum) { 0.0 } else { '' }
             }
+        }
+        foreach ($sf in $sortFieldsAdded) {
+            $numVal = 0.0
+            if ($r.PSObject.Properties[$sf] -and $null -ne $r.$sf) {
+                [void][double]::TryParse(([string]$r.$sf).Replace(',', '.'), [System.Globalization.NumberStyles]::Any, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$numVal)
+            }
+            $dr[$sf] = $numVal
         }
         [void]$dt.Rows.Add($dr)
         $idx++
@@ -736,6 +760,9 @@ function Render-Table {
             $colBinding.UpdateSourceTrigger = [System.Windows.Data.UpdateSourceTrigger]::PropertyChanged
         }
         $txtCol.Binding = $colBinding
+        if ($c.PSObject.Properties['sortField'] -and $c.sortField) {
+            $txtCol.SortMemberPath = [string]$c.sortField
+        }
         if ($c.PSObject.Properties['width'] -and [int]$c.width -gt 0) {
             $txtCol.Width = [int]$c.width
         } else {
@@ -917,9 +944,12 @@ function Process-ToolEventLine {
             $pct = if ($ev.PSObject.Properties['percent']) { [int]$ev.percent } else { -1 }
             if ($pct -lt 0) {
                 $mainProgress.IsIndeterminate = $true
+                $txtProgressPct.Text = '…'
             } else {
+                $clamped = [Math]::Max(0, [Math]::Min(100, $pct))
                 $mainProgress.IsIndeterminate = $false
-                $mainProgress.Value = [Math]::Max(0, [Math]::Min(100, $pct))
+                $mainProgress.Value = $clamped
+                $txtProgressPct.Text = "$clamped %"
             }
             if ($ev.PSObject.Properties['text'] -and $ev.text) {
                 $txtStatus.Text = [string]$ev.text
@@ -984,9 +1014,11 @@ $script:PollTimer.add_Tick({
         Set-BusyState $false
         if ($exitCode -eq 0) {
             $mainProgress.Value = 100
+            $txtProgressPct.Text = '100 %'
             if ($txtStatus.Text.EndsWith('läuft…')) { $txtStatus.Text = 'Fertig.' }
         } else {
             $mainProgress.Value = 0
+            $txtProgressPct.Text = ''
             $txtStatus.Text = "Beendet mit Fehler (ExitCode $exitCode)."
             Write-AppLog "Modul beendet mit ExitCode $exitCode." 'error'
         }
@@ -994,7 +1026,9 @@ $script:PollTimer.add_Tick({
         if ($script:RunnerNeedsRefresh -and $null -ne $script:ActiveTool -and $script:ActiveTool.OnActivateAction) {
             $script:RunnerNeedsRefresh = $false
             Update-WorkingDirBadge -DirPath $script:WorkingDir
-            Initialize-FolderTree -ExpandToPath $script:WorkingDir
+            if ($treeSidebar.Visibility -eq 'Visible') {
+                Initialize-FolderTree -ExpandToPath $script:WorkingDir
+            }
             Invoke-ToolAction -Tool $script:ActiveTool -Action $script:ActiveTool.OnActivateAction
         }
     }
@@ -1303,7 +1337,11 @@ function Invoke-UpdateCheck {
     $fetch = Invoke-GitSync 'fetch --quiet'
     if ($fetch.ExitCode -ne 0) {
         if (-not $Silent) {
-            [System.Windows.MessageBox]::Show("Git-Fetch fehlgeschlagen:`n$($fetch.Stderr)", 'ctools – Update', 'OK', 'Warning') | Out-Null
+            if ($fetch.Stderr -match 'Permission denied|cannot open|Unable to create') {
+                [System.Windows.MessageBox]::Show("Dieses Benutzerkonto hat nur Leserechte auf den ctools-Ordner ($($script:AppRoot)).`n`nUpdates werden direkt über das Entwickler-/Admin-Konto eingespielt und sind hier danach automatisch aktiv.", 'ctools – Update', 'OK', 'Information') | Out-Null
+            } else {
+                [System.Windows.MessageBox]::Show("Git-Fetch fehlgeschlagen:`n$($fetch.Stderr)", 'ctools – Update', 'OK', 'Warning') | Out-Null
+            }
         }
         return
     }
@@ -1478,28 +1516,10 @@ function New-FolderTreeNode {
     }
     $item.Header = $tb
 
-    # Dummy-Eintrag für Lazy-Loading, falls mindestens ein Unterordner existiert
-    $hasSub = $false
-    try {
-        $enum = [System.IO.Directory]::EnumerateDirectories($Path)
-        $it = $enum.GetEnumerator()
-        try {
-            while ($it.MoveNext()) {
-                $subAttr = [System.IO.File]::GetAttributes($it.Current)
-                if (($subAttr -band [System.IO.FileAttributes]::Hidden) -eq 0 -and
-                    ($subAttr -band [System.IO.FileAttributes]::System) -eq 0) {
-                    $hasSub = $true
-                    break
-                }
-            }
-        } finally { $it.Dispose() }
-    } catch {}
-
-    if ($hasSub) {
-        $dummy = New-Object System.Windows.Controls.TreeViewItem
-        $dummy.Tag = '__DUMMY__'
-        [void]$item.Items.Add($dummy)
-    }
+    # Immer einen Dummy-Kindknoten anlegen (0 Extra-Plattenzugriffe beim Anzeigen → instant Aufklappen!)
+    $dummy = New-Object System.Windows.Controls.TreeViewItem
+    $dummy.Tag = '__DUMMY__'
+    [void]$item.Items.Add($dummy)
 
     $item.add_Expanded({
         param($s, $e)
@@ -1603,20 +1623,75 @@ $btnRefreshTree.add_Click({
     Initialize-FolderTree -ExpandToPath $script:WorkingDir
 })
 
-$btnToggleTree.add_Click({
-    if ($treeSidebar.Visibility -eq 'Visible') {
+# --- UI-Zustand pro Windows-Benutzer speichern & laden ---
+$script:UiStatePath = Join-Path (Join-Path $env:LOCALAPPDATA 'ctools') 'ui-state.json'
+$script:LastTreeWidth = 245.0
+
+function Set-TreeVisibility {
+    param([bool]$Visible, [double]$Width = 245.0)
+    if (-not $Visible) {
+        if ($treeCol.ActualWidth -ge 120) { $script:LastTreeWidth = $treeCol.ActualWidth }
         $treeSidebar.Visibility = 'Collapsed'
         $treeSplitter.Visibility = 'Collapsed'
         $treeCol.MinWidth = 0
         $treeCol.Width = New-Object System.Windows.GridLength(0)
         $splitterCol.Width = New-Object System.Windows.GridLength(0)
     } else {
+        $w = if ($Width -ge 120) { $Width } else { $script:LastTreeWidth }
         $treeSidebar.Visibility = 'Visible'
         $treeSplitter.Visibility = 'Visible'
         $treeCol.MinWidth = 150
-        $treeCol.Width = New-Object System.Windows.GridLength(245)
+        $treeCol.Width = New-Object System.Windows.GridLength($w)
         $splitterCol.Width = New-Object System.Windows.GridLength(6)
+        if ($folderTree.Items.Count -eq 0) {
+            Initialize-FolderTree -ExpandToPath $script:WorkingDir
+        }
     }
+}
+
+function Set-LogVisibility {
+    param([bool]$Visible)
+    if (-not $Visible) {
+        $logBorder.Visibility = 'Collapsed'
+        $logRow.Height = New-Object System.Windows.GridLength(0)
+    } else {
+        $logBorder.Visibility = 'Visible'
+        $logRow.Height = New-Object System.Windows.GridLength(130)
+    }
+}
+
+function Load-UiState {
+    if (-not [System.IO.File]::Exists($script:UiStatePath)) { return $null }
+    try {
+        return ([System.IO.File]::ReadAllText($script:UiStatePath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json)
+    } catch { return $null }
+}
+
+function Save-UiState {
+    try {
+        $dir = [System.IO.Path]::GetDirectoryName($script:UiStatePath)
+        if (-not [System.IO.Directory]::Exists($dir)) { [void][System.IO.Directory]::CreateDirectory($dir) }
+        $treeVis = ($treeSidebar.Visibility -eq 'Visible')
+        $treeW = if ($treeVis -and $treeCol.ActualWidth -ge 120) { [Math]::Round($treeCol.ActualWidth) } else { [Math]::Round($script:LastTreeWidth) }
+        $state = [ordered]@{
+            width       = [Math]::Round($window.Width)
+            height      = [Math]::Round($window.Height)
+            maximized   = ($window.WindowState -eq [System.Windows.WindowState]::Maximized)
+            treeVisible = $treeVis
+            treeWidth   = $treeW
+            logVisible  = ($logBorder.Visibility -eq 'Visible')
+            activeTabId = if ($null -ne $script:ActiveTool) { [string]$script:ActiveTool.Id } else { '' }
+        }
+        [System.IO.File]::WriteAllText($script:UiStatePath, ($state | ConvertTo-Json), [System.Text.UTF8Encoding]::new($false))
+    } catch {}
+}
+
+$btnToggleTree.add_Click({
+    Set-TreeVisibility -Visible ($treeSidebar.Visibility -ne 'Visible') -Width $script:LastTreeWidth
+})
+
+$btnToggleLog.add_Click({
+    Set-LogVisibility -Visible ($logBorder.Visibility -ne 'Visible')
 })
 
 function Set-WorkingDir {
@@ -1744,18 +1819,39 @@ $btnCancel.add_Click({
 })
 
 $window.add_Closing({
+    Save-UiState
     if ($null -ne $script:Runner -and $script:Runner.IsRunning) {
         $script:Runner.Kill()
     }
 })
 
-# Beim Start erstes Modul aktivieren & optionalen stillen Git-Check starten
+# Gespeicherten UI-Zustand laden, erstes/letztes Modul aktivieren & optionalen stillen Git-Check starten
 $window.add_ContentRendered({
+    $ui = Load-UiState
+    $startTabIndex = 0
+    if ($null -ne $ui) {
+        try {
+            if ($ui.PSObject.Properties['width'] -and [double]$ui.width -ge 820) { $window.Width = [double]$ui.width }
+            if ($ui.PSObject.Properties['height'] -and [double]$ui.height -ge 500) { $window.Height = [double]$ui.height }
+            if ($ui.PSObject.Properties['maximized'] -and $ui.maximized -eq $true) { $window.WindowState = [System.Windows.WindowState]::Maximized }
+            if ($ui.PSObject.Properties['treeWidth'] -and [double]$ui.treeWidth -ge 150) { $script:LastTreeWidth = [double]$ui.treeWidth }
+            if ($ui.PSObject.Properties['treeVisible']) { Set-TreeVisibility -Visible ([bool]$ui.treeVisible) -Width $script:LastTreeWidth }
+            if ($ui.PSObject.Properties['logVisible']) { Set-LogVisibility -Visible ([bool]$ui.logVisible) }
+            if ($ui.PSObject.Properties['activeTabId'] -and $ui.activeTabId) {
+                for ($i = 0; $i -lt $ribbonTabs.Items.Count; $i++) {
+                    if ($ribbonTabs.Items[$i].Tag.Id -eq $ui.activeTabId) { $startTabIndex = $i; break }
+                }
+            }
+        } catch {}
+    }
+
     Update-WorkingDirBadge -DirPath $script:WorkingDir
-    Initialize-FolderTree -ExpandToPath $script:WorkingDir
+    if ($treeSidebar.Visibility -eq 'Visible') {
+        Initialize-FolderTree -ExpandToPath $script:WorkingDir
+    }
     Write-AppLog "ctools $($script:VersionInfo.Display) gestartet. Ordner: $($script:WorkingDir)" 'info'
     if ($ribbonTabs.Items.Count -gt 0) {
-        $ribbonTabs.SelectedIndex = 0
+        $ribbonTabs.SelectedIndex = $startTabIndex
         $tool = $ribbonTabs.SelectedItem.Tag
         $script:ActiveTool = $tool
         $txtToolHint.Text = $tool.Description

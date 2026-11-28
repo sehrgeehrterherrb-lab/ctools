@@ -203,6 +203,7 @@ function Show-PdfList {
             Path     = $f.FullName
             Name     = $f.Name
             Status   = if ($isCmyk) { 'Bereits _CMYK' } else { 'Bereit' }
+            Bytes    = [long]$f.Length
             SizeText = Format-Bytes $f.Length
             Modified = $f.LastWriteTime.ToString('dd.MM.yyyy HH:mm')
             Subdir   = $relDir
@@ -245,7 +246,7 @@ function Show-PdfList {
         columns    = @(
             @{ field = 'Name';     header = 'Dateiname';   width = 280 }
             @{ field = 'Status';   header = 'Status';      width = 115 }
-            @{ field = 'SizeText'; header = 'Größe';       width = 95 }
+            @{ field = 'SizeText'; header = 'Größe';       width = 95; sortField = 'Bytes' }
             @{ field = 'Modified'; header = 'Geändert';    width = 130 }
             @{ field = 'Subdir';   header = 'Unterordner'; width = 0 }
         )
