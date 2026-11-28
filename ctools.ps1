@@ -464,6 +464,15 @@ $script:UpdateRunner = $null
             <Border x:Name="StatsSidebar" Grid.Column="3" Width="260" Margin="10,0,0,0" Visibility="Collapsed"
                     Background="#F8FAFC" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5" Padding="8">
                 <DockPanel>
+                    <Border x:Name="DetailCard" DockPanel.Dock="Top" Visibility="Collapsed" Margin="0,0,0,10"
+                            Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Padding="10,8">
+                        <StackPanel>
+                            <TextBlock x:Name="TxtDetailTitle" Text="" FontSize="12.5" FontWeight="SemiBold" Foreground="#0F172A"
+                                       TextTrimming="CharacterEllipsis" Margin="0,0,0,6"/>
+                            <StackPanel x:Name="DetailItemsPanel" Orientation="Vertical"/>
+                            <WrapPanel x:Name="DetailActionsPanel" Orientation="Horizontal" Margin="0,6,0,0"/>
+                        </StackPanel>
+                    </Border>
                     <Border x:Name="SelectedFolderCard" DockPanel.Dock="Top" Visibility="Collapsed" Margin="0,0,0,10"
                             Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Padding="10,8">
                         <StackPanel>
@@ -553,6 +562,10 @@ $treeSplitter          = $window.FindName('TreeSplitter')
 $btnRefreshTree        = $window.FindName('BtnRefreshTree')
 $folderTree            = $window.FindName('FolderTree')
 $statsSidebar          = $window.FindName('StatsSidebar')
+$detailCard            = $window.FindName('DetailCard')
+$txtDetailTitle        = $window.FindName('TxtDetailTitle')
+$detailItemsPanel      = $window.FindName('DetailItemsPanel')
+$detailActionsPanel    = $window.FindName('DetailActionsPanel')
 $selectedFolderCard    = $window.FindName('SelectedFolderCard')
 $txtSelectedFolderName = $window.FindName('TxtSelectedFolderName')
 $btnOpenSelectedFolder = $window.FindName('BtnOpenSelectedFolder')
@@ -916,7 +929,8 @@ function Invoke-ToolAction {
     param(
         $Tool,
         [string]$Action,
-        [string]$ConfirmText = ''
+        [string]$ConfirmText = '',
+        [object[]]$OverrideSelectedItems = $null
     )
     if ($null -ne $script:Runner -and $script:Runner.IsRunning) {
         Write-AppLog 'Es läuft bereits eine Aktion.' 'warn'
@@ -945,12 +959,14 @@ function Invoke-ToolAction {
         [void]$mainGrid.CommitEdit([System.Windows.Controls.DataGridEditingUnit]::Row, $true)
     } catch {}
 
+    $selToSend = if ($null -ne $OverrideSelectedItems) { @($OverrideSelectedItems) } else { @(Get-SelectedTableItems) }
+
     $ctxObj = [ordered]@{
         action        = $Action
         workingDir    = $workingDir
         toolDir       = $Tool.ToolDir
         params        = (Get-ToolParamValues -Tool $Tool)
-        selectedItems = @(Get-SelectedTableItems)
+        selectedItems = $selToSend
         allItems      = @(Get-AllTableItems)
     }
 
@@ -1446,6 +1462,7 @@ $ribbonTabs.add_SelectionChanged({
         $script:ActiveTool = $tool
         $txtToolHint.Text = $tool.Description
         $statsPanel.Children.Clear()
+        $detailCard.Visibility = 'Collapsed'
         $selectedFolderCard.Visibility = 'Collapsed'
         $script:SelectedFolderPath = ''
         $previewCard.Visibility = 'Collapsed'
@@ -1805,6 +1822,7 @@ function Set-WorkingDir {
     Add-RecentDir -DirPath $NewDir
     Sync-WorkingDirFolderControls -OldDir $oldDir -NewDir $NewDir
     Update-WorkingDirBadge -DirPath $NewDir
+    $detailCard.Visibility = 'Collapsed'
     $selectedFolderCard.Visibility = 'Collapsed'
     $script:SelectedFolderPath = ''
     if ($null -ne $script:ActiveTool -and $script:ActiveTool.OnActivateAction) {
@@ -1824,6 +1842,7 @@ $btnBack.add_Click({
     Add-RecentDir -DirPath $prev.WorkingDir
     Sync-WorkingDirFolderControls -OldDir $oldDir -NewDir $prev.WorkingDir
     Update-WorkingDirBadge -DirPath $prev.WorkingDir
+    $detailCard.Visibility = 'Collapsed'
     $selectedFolderCard.Visibility = 'Collapsed'
     $script:SelectedFolderPath = ''
 
@@ -1972,9 +1991,113 @@ function Get-FilePreviewImage {
     } catch { return $null }
 }
 
+function Render-RowDetailCard {
+    param($RawRow, [string]$RowPath)
+    $detailItemsPanel.Children.Clear()
+    $detailActionsPanel.Children.Clear()
+    if ($null -eq $RawRow -or -not $RawRow.PSObject.Properties['_details'] -or $null -eq $RawRow._details) {
+        $detailCard.Visibility = 'Collapsed'
+        return
+    }
+    $det = $RawRow._details
+    $bc = New-Object System.Windows.Media.BrushConverter
+    $txtDetailTitle.Text = if ($det.PSObject.Properties['title'] -and $det.title) { [string]$det.title } else { [System.IO.Path]::GetFileName($RowPath) }
+    $txtDetailTitle.ToolTip = $RowPath
+
+    foreach ($it in @($det.items)) {
+        $tone = if ($it.PSObject.Properties['tone']) { [string]$it.tone } else { 'normal' }
+        $pal = switch ($tone) {
+            'danger' { @{ Bg = '#FEF2F2'; Border = '#FCA5A5'; Title = '#991B1B'; Icon = '❗' } }
+            'warn'   { @{ Bg = '#FFFBEB'; Border = '#FCD34D'; Title = '#92400E'; Icon = '⚠' } }
+            'ok'     { @{ Bg = '#F0FDF4'; Border = '#86EFAC'; Title = '#166534'; Icon = '✓' } }
+            default  { @{ Bg = '#EFF6FF'; Border = '#BFDBFE'; Title = '#1E40AF'; Icon = 'ℹ' } }
+        }
+        $box = New-Object System.Windows.Controls.Border
+        $box.Background = $bc.ConvertFromString($pal.Bg)
+        $box.BorderBrush = $bc.ConvertFromString($pal.Border)
+        $box.BorderThickness = New-Object System.Windows.Thickness(1)
+        $box.CornerRadius = New-Object System.Windows.CornerRadius(5)
+        $box.Padding = New-Object System.Windows.Thickness(8, 5, 8, 5)
+        $box.Margin = New-Object System.Windows.Thickness(0, 0, 0, 5)
+        $box.Cursor = [System.Windows.Input.Cursors]::Hand
+
+        $sp = New-Object System.Windows.Controls.StackPanel
+        $hdr = New-Object System.Windows.Controls.TextBlock
+        $hdr.Text = "$($pal.Icon) $([string]$it.label): $([string]$it.value)"
+        $hdr.FontSize = 11.5
+        $hdr.FontWeight = 'SemiBold'
+        $hdr.Foreground = $bc.ConvertFromString($pal.Title)
+        $hdr.TextWrapping = 'Wrap'
+        [void]$sp.Children.Add($hdr)
+
+        $hasExplain = ($it.PSObject.Properties['explain'] -and -not [string]::IsNullOrWhiteSpace([string]$it.explain))
+        if ($hasExplain) {
+            $box.ToolTip = [string]$it.explain
+            $exp = New-Object System.Windows.Controls.TextBlock
+            $exp.Text = [string]$it.explain
+            $exp.FontSize = 11
+            $exp.Foreground = $bc.ConvertFromString('#334155')
+            $exp.TextWrapping = 'Wrap'
+            $exp.Margin = New-Object System.Windows.Thickness(0, 4, 0, 0)
+            # Bei Warnung/Fehler direkt ausgeklappt, sonst per Klick aufklappbar
+            $exp.Visibility = if ($tone -in @('danger', 'warn')) { 'Visible' } else { 'Collapsed' }
+            [void]$sp.Children.Add($exp)
+            $box.Tag = $exp
+            $box.add_MouseLeftButtonUp({
+                param($s, $e)
+                if ($s.Tag -is [System.Windows.Controls.TextBlock]) {
+                    $s.Tag.Visibility = if ($s.Tag.Visibility -eq 'Visible') { 'Collapsed' } else { 'Visible' }
+                }
+            })
+        }
+
+        $box.Child = $sp
+        [void]$detailItemsPanel.Children.Add($box)
+    }
+
+    if ($det.PSObject.Properties['actions']) {
+        foreach ($act in @($det.actions)) {
+            $b = New-Object System.Windows.Controls.Button
+            $b.Content = [string]$act.label
+            $b.Style = $window.FindResource('HeaderBtn')
+            $b.Margin = New-Object System.Windows.Thickness(0, 2, 6, 2)
+            $st = if ($act.PSObject.Properties['style']) { [string]$act.style } else { 'default' }
+            switch ($st) {
+                'primary' { $b.Background = $bc.ConvertFromString('#2563EB'); $b.Foreground = $bc.ConvertFromString('#FFFFFF'); $b.BorderBrush = $bc.ConvertFromString('#1D4ED8') }
+                'accent'  { $b.Background = $bc.ConvertFromString('#0D9488'); $b.Foreground = $bc.ConvertFromString('#FFFFFF'); $b.BorderBrush = $bc.ConvertFromString('#0F766E') }
+            }
+            if ($act.PSObject.Properties['type'] -and $act.type -eq 'openFile') {
+                $b.Tag = $RowPath
+                $b.add_Click({
+                    param($s, $e)
+                    if ($s.Tag -and [System.IO.File]::Exists([string]$s.Tag)) {
+                        Start-Process -FilePath ([string]$s.Tag)
+                    }
+                })
+            } elseif ($act.PSObject.Properties['action'] -and $act.action) {
+                $b.Tag = [pscustomobject]@{
+                    Tool    = $script:ActiveTool
+                    Action  = [string]$act.action
+                    Confirm = if ($act.PSObject.Properties['confirm']) { [string]$act.confirm } else { '' }
+                    Item    = [pscustomobject]@{ key = $RowPath; checked = $true; row = $RawRow }
+                }
+                $b.add_Click({
+                    param($s, $e)
+                    Invoke-ToolAction -Tool $s.Tag.Tool -Action $s.Tag.Action -ConfirmText $s.Tag.Confirm -OverrideSelectedItems @($s.Tag.Item)
+                })
+            }
+            [void]$detailActionsPanel.Children.Add($b)
+        }
+    }
+
+    $detailCard.Visibility = 'Visible'
+    $statsSidebar.Visibility = 'Visible'
+}
+
 function Update-PreviewForSelectedRow {
     try {
         $path = ''
+        $raw = $null
         if ($null -ne $mainGrid.SelectedItem -and $mainGrid.SelectedItem -is [System.Data.DataRowView] -and $script:CurrentTableKeyField) {
             $idx = [int]$mainGrid.SelectedItem['_rowIndex']
             if ($idx -ge 0 -and $idx -lt $script:CurrentRowsRaw.Count) {
@@ -1984,6 +2107,8 @@ function Update-PreviewForSelectedRow {
                 }
             }
         }
+
+        Render-RowDetailCard -RawRow $raw -RowPath $path
         # Fall A: Markierte Zeile ist ein Ordner -> Karte "Im Explorer öffnen" anzeigen
         if (-not [string]::IsNullOrWhiteSpace($path) -and [System.IO.Directory]::Exists($path)) {
             $previewCard.Visibility = 'Collapsed'

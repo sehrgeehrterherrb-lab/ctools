@@ -1,0 +1,58 @@
+{
+  "id": "xcf_analyse",
+  "title": "XCF-Analyse",
+  "description": "Analysiert GIMP-Dateien (.xcf / .xcf.gz) ohne GIMP-Start auf 32-Bit-Ausreißer, übergroße/versteckte Ebenen, ★ print24 Druckmaße und komprimiert verlustfrei nach .xcf.gz.",
+  "script": "run.ps1",
+  "onActivateAction": "ScanXcf",
+  "ribbon": [
+    {
+      "group": "Suche",
+      "controls": [
+        {
+          "type": "checkbox",
+          "id": "includeSubfolders",
+          "label": "Unterordner einschließen",
+          "default": true
+        },
+        {
+          "type": "button",
+          "id": "btnScan",
+          "label": "XCF scannen",
+          "action": "ScanXcf",
+          "tooltip": "Alle .xcf und .xcf.gz im aktuellen Ordner (und Unterordnern) analysieren"
+        }
+      ]
+    },
+    {
+      "group": "Verlustfreie Komprimierung (.xcf.gz)",
+      "controls": [
+        {
+          "type": "checkbox",
+          "id": "deleteOriginal",
+          "label": "Original nach SHA-256-Prüfung löschen",
+          "default": false
+        },
+        {
+          "type": "button",
+          "id": "btnCompress",
+          "label": "Auswahl → .xcf.gz",
+          "action": "CompressBatch",
+          "style": "primary",
+          "requiresSelection": true,
+          "tooltip": "Ausgewählte .xcf-Dateien 100 % verlustfrei (SHA-256 geprüft) als .xcf.gz speichern",
+          "confirm": "Ausgewählte .xcf-Dateien verlustfrei nach .xcf.gz komprimieren?"
+        },
+        {
+          "type": "button",
+          "id": "btnDecompress",
+          "label": "Auswahl → .xcf entpacken",
+          "action": "DecompressBatch",
+          "style": "accent",
+          "requiresSelection": true,
+          "tooltip": "Ausgewählte .xcf.gz-Dateien wieder als normale .xcf entpacken",
+          "confirm": "Ausgewählte .xcf.gz-Dateien wieder nach .xcf entpacken?"
+        }
+      ]
+    }
+  ]
+}
