@@ -395,8 +395,8 @@ $script:UpdateRunner = $null
                     <Border x:Name="FolderStateBorder" Grid.Column="1" CornerRadius="4" Padding="7,2" Margin="0,0,6,0" VerticalAlignment="Center" Background="#065F46">
                         <TextBlock x:Name="TxtFolderState" Text="LOKAL" Foreground="#ECFDF5" FontWeight="SemiBold" FontSize="11"/>
                     </Border>
-                    <TextBox x:Name="TxtWorkingDir" Grid.Column="2" VerticalContentAlignment="Center" Height="27" Padding="6,2"
-                             Background="#0F172A" Foreground="#F8FAFC" BorderBrush="#475569" FontSize="12.5"/>
+                    <ComboBox x:Name="TxtWorkingDir" Grid.Column="2" IsEditable="True" VerticalContentAlignment="Center" Height="27"
+                              FontSize="12.5" ToolTip="Pfad eintippen + Enter, oder Pfeil ▾ für zuletzt besuchte Ordner"/>
                     <Button x:Name="BtnUp" Grid.Column="3" Content="↑" Width="30" Style="{StaticResource HeaderBtn}"
                             Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569" ToolTip="Eine Ordnerebene höher (cd ..)"/>
                     <Button x:Name="BtnBrowse" Grid.Column="4" Content="Durchsuchen…" Style="{StaticResource HeaderBtn}"
@@ -1656,6 +1656,35 @@ $btnRefreshTree.add_Click({
 # --- UI-Zustand pro Windows-Benutzer speichern & laden ---
 $script:UiStatePath = Join-Path (Join-Path $env:LOCALAPPDATA 'ctools') 'ui-state.json'
 $script:LastTreeWidth = 245.0
+$script:RecentDirs = New-Object 'System.Collections.Generic.List[string]'
+$script:SuppressComboSelection = $false
+
+function Add-RecentDir {
+    param([string]$DirPath)
+    if ([string]::IsNullOrWhiteSpace($DirPath) -or -not [System.IO.Directory]::Exists($DirPath)) { return }
+    $norm = [System.IO.Path]::GetFullPath($DirPath).TrimEnd('\')
+    if ($norm.Length -eq 2 -and $norm[1] -eq ':') { $norm += '\' }
+
+    $script:SuppressComboSelection = $true
+    try {
+        for ($i = $script:RecentDirs.Count - 1; $i -ge 0; $i--) {
+            if ([string]::Equals($script:RecentDirs[$i], $norm, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $script:RecentDirs.RemoveAt($i)
+            }
+        }
+        $script:RecentDirs.Insert(0, $norm)
+        while ($script:RecentDirs.Count -gt 15) {
+            $script:RecentDirs.RemoveAt($script:RecentDirs.Count - 1)
+        }
+        $txtWorkingDir.Items.Clear()
+        foreach ($d in $script:RecentDirs) {
+            [void]$txtWorkingDir.Items.Add($d)
+        }
+        $txtWorkingDir.Text = $norm
+    } finally {
+        $script:SuppressComboSelection = $false
+    }
+}
 
 function Set-TreeVisibility {
     param([bool]$Visible, [double]$Width = 245.0)
@@ -1711,6 +1740,7 @@ function Save-UiState {
             treeWidth   = $treeW
             logVisible  = ($logBorder.Visibility -eq 'Visible')
             activeTabId = if ($null -ne $script:ActiveTool) { [string]$script:ActiveTool.Id } else { '' }
+            recentDirs  = @($script:RecentDirs.ToArray())
         }
         [System.IO.File]::WriteAllText($script:UiStatePath, ($state | ConvertTo-Json), [System.Text.UTF8Encoding]::new($false))
     } catch {}
@@ -1728,14 +1758,25 @@ function Set-WorkingDir {
     param([string]$NewDir)
     if ([string]::IsNullOrWhiteSpace($NewDir) -or -not [System.IO.Directory]::Exists($NewDir)) { return }
     $oldDir = $script:WorkingDir
-    $txtWorkingDir.Text = $NewDir
     $script:WorkingDir = $NewDir
+    Add-RecentDir -DirPath $NewDir
     Sync-WorkingDirFolderControls -OldDir $oldDir -NewDir $NewDir
     Update-WorkingDirBadge -DirPath $NewDir
     if ($null -ne $script:ActiveTool -and $script:ActiveTool.OnActivateAction) {
         Invoke-ToolAction -Tool $script:ActiveTool -Action $script:ActiveTool.OnActivateAction
     }
 }
+
+$txtWorkingDir.add_SelectionChanged({
+    if ($script:SuppressComboSelection) { return }
+    $sel = $txtWorkingDir.SelectedItem
+    if ($null -ne $sel) {
+        $p = [string]$sel
+        if ([System.IO.Directory]::Exists($p) -and -not [string]::Equals($p.TrimEnd('\'), $script:WorkingDir.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase)) {
+            Set-WorkingDir -NewDir $p
+        }
+    }
+})
 
 # --- Hybrid-Vorschaubild (1. Windows Shell / PowerToys Thumbnail-Provider, 2. Ghostscript-Fallback für PDFs) ---
 $script:PreviewCache = @{}
@@ -2040,9 +2081,18 @@ $window.add_ContentRendered({
                     if ($ribbonTabs.Items[$i].Tag.Id -eq $ui.activeTabId) { $startTabIndex = $i; break }
                 }
             }
+            if ($ui.PSObject.Properties['recentDirs'] -and $ui.recentDirs) {
+                foreach ($rd in @($ui.recentDirs)) {
+                    $rds = [string]$rd
+                    if (-not [string]::IsNullOrWhiteSpace($rds) -and [System.IO.Directory]::Exists($rds) -and (-not $script:RecentDirs.Contains($rds))) {
+                        [void]$script:RecentDirs.Add($rds)
+                    }
+                }
+            }
         } catch {}
     }
 
+    Add-RecentDir -DirPath $script:WorkingDir
     Update-WorkingDirBadge -DirPath $script:WorkingDir
     if ($treeSidebar.Visibility -eq 'Visible') {
         Initialize-FolderTree -ExpandToPath $script:WorkingDir
