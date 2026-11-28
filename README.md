@@ -12,6 +12,7 @@ Modulare, schlanke Windows-Tool-Sammlung (PowerShell 5.1 + WPF) für Grafik-, Vi
 - `ctools.ps1` – WPF-Host-GUI mit dynamischem Ribbon, Explorer-Ordner-Erkennung, Versionsanzeige (`VERSION` + Commit) und Git-Updater.
 - `Install-SendTo.ps1` – Richtet einmalig `Senden an → Hier ctools öffnen` und die Startmenü-Verknüpfung `ctools` (mit `ctools.ico` zum Anheften an die Taskleiste) ein. Zeigt direkt auf `ctools.ps1` (kein Neu-Installieren nach Updates).
 - `PLUGIN_API.md` – Vollständiger Vertrag für eigenständige Tool-Module.
+- `docs/DRUCKEREI_PRINT24.md` – Technische Druckanforderungen und Formate der Druckerei (print24: Klappkarten A6, Geschenkanhänger rechteckig/rund, CMYK/ICC, 300 dpi, 2 mm Beschnitt).
 - `tools/01_datengrab/` – Projektordner per NTFS-Junction + SHA-256-Verifizierung auf die große Platte auslagern/zurückholen, Speicherplatz-Statistik & Große-Dateien-Finder.
 - `tools/02_pdf2cmyk/` – Lokale RGB→CMYK-Konvertierung per Ghostscript (`gswin64c.exe`), ICC-Profilauswahl (`Profiles/*.icc`) und wählbarem Zielordner.
 
