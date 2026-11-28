@@ -6,6 +6,7 @@ Modulare, schlanke Windows-Tool-Sammlung (PowerShell 5.1 + WPF) für Grafik-, Vi
 - **Windows PowerShell 5.1 nativ** – keine zusätzlichen Runtimes (kein Python/.NET SDK nötig).
 - **KISS / schlank halten** – Konfiguration bewusst kompakt im Skriptkopf statt überladener Frameworks.
 - **Modular erweiterbar** – neue Tools kommen als Unterordner in `tools/` und benötigen keinen GUI-Code (siehe [PLUGIN_API.md](PLUGIN_API.md)).
+- **print24-Anforderungen hervorheben** – bei allen Druck-, Export- und Grafik-Tools die passenden **print24-Vorgaben** (siehe [docs/DRUCKEREI_PRINT24.md](docs/DRUCKEREI_PRINT24.md)) deutlich in UI/Presets kennzeichnen (z. B. mit `★ print24`).
 - **Git & Rollbacks** – Änderungen nach Abschluss in `VERSION` hochzählen, committen und nach `origin/main` pushen.
 
 ## Struktur

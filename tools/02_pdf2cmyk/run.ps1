@@ -229,6 +229,12 @@ function Show-PdfList {
             sub   = 'Profiles/*.icc'
             tone  = if ($iccCount -gt 0) { 'ok' } else { 'warn' }
         }
+        @{
+            label = '★ print24 Vorgaben'
+            value = 'CMYK · ≥300 dpi'
+            sub   = 'ISO Coated v2 (Bilderdruck) · 2 mm Beschnitt · 1,5 mm Abstand · Schriften in Pfade · keine Schnittmarken'
+            tone  = 'normal'
+        }
     )
 
     Send-Event @{ type = 'stats'; items = $stats }

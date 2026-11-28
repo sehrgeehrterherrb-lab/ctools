@@ -30,10 +30,10 @@
           "type": "select",
           "id": "compression",
           "label": "Komprimierung:",
-          "width": 255,
+          "width": 265,
           "options": [
-            { "value": "lossless",    "label": "Verlustfrei (ZIP/Flate – beste Druckqualität)" },
-            { "value": "jpeg_high",   "label": "JPEG Hoch (Q95 – sehr gut, kleiner)" },
+            { "value": "lossless",    "label": "Verlustfrei (ZIP/Flate – ★ print24 empfohlen)" },
+            { "value": "jpeg_high",   "label": "JPEG Hoch (Q95 – ★ print24 tauglich, kleiner)" },
             { "value": "jpeg_medium", "label": "JPEG Mittel (Q80 – Versand & Vorschau)" },
             { "value": "jpeg_web",    "label": "JPEG Kompakt (Q65 – kleinste Datei)" }
           ]
@@ -42,10 +42,10 @@
           "type": "select",
           "id": "dpiMode",
           "label": "DPI:",
-          "width": 205,
+          "width": 225,
           "options": [
-            { "value": "keep", "label": "Original behalten" },
-            { "value": "300",  "label": "300 dpi (Druckerei / print24)" },
+            { "value": "keep", "label": "Original behalten (≥300 dpi für print24)" },
+            { "value": "300",  "label": "300 dpi (★ print24 Standard)" },
             { "value": "150",  "label": "150 dpi (Bürodruck / Proof)" },
             { "value": "96",   "label": "96 dpi (Bildschirm / Web)" },
             { "value": "72",   "label": "72 dpi (Kompakt / Web)" }

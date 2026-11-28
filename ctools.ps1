@@ -1195,8 +1195,8 @@ function Build-RibbonForTool {
                         if ([System.IO.Directory]::Exists($searchDir)) {
                             foreach ($f in (Get-ChildItem -LiteralPath $searchDir -Filter $filter -File | Sort-Object Name)) {
                                 $label = switch -Regex ($f.Name) {
-                                    '^ISOcoated_v2_300_eci\.icc$' { 'ISO Coated v2 300% (FOGRA39)'; break }
-                                    '^ISOcoated_v2_eci\.icc$'     { 'ISO Coated v2 (FOGRA39)'; break }
+                                    '^ISOcoated_v2_300_eci\.icc$' { 'ISO Coated v2 300% (★ print24 Bilderdruck)'; break }
+                                    '^ISOcoated_v2_eci\.icc$'     { 'ISO Coated v2 (★ print24 Bilderdruck)'; break }
                                     default { [System.IO.Path]::GetFileNameWithoutExtension($f.Name) }
                                 }
                                 $items.Add([pscustomobject]@{ Value = $f.Name; Label = $label })
