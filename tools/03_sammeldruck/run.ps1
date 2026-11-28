@@ -151,11 +151,14 @@ function Parse-Copies {
 
 function Render-State {
     param(
-        [object[]]$Entries,
-        [int]$TargetPages,
-        [string]$Qpdf,
+        $Entries = @(),
+        [int]$TargetPages = 1000,
+        [string]$Qpdf = '',
         [string]$StatusNote = ''
     )
+    if ($null -eq $Entries) { $Entries = @() }
+    elseif ($Entries -is [System.Collections.Generic.List[object]]) { $Entries = $Entries.ToArray() }
+    elseif (-not ($Entries -is [System.Array])) { $Entries = @($Entries) }
 
     [int]$selectedCount = 0
     [int]$plannedPages = 0
@@ -283,7 +286,7 @@ function Convert-AllItemsToEntries {
             Checked    = [bool]$it.checked
         })
     }
-    return $list
+    return ,$list.ToArray()
 }
 
 try {
@@ -328,7 +331,7 @@ try {
             if ($entries.Count -gt 0 -and @($entries | Where-Object { $_.Checked }).Count -eq 0) {
                 foreach ($e in $entries) { $e.Checked = $true }
             }
-            Render-State -Entries @($entries) -TargetPages $targetPages -Qpdf $qpdf
+            Render-State -Entries $entries.ToArray() -TargetPages $targetPages -Qpdf $qpdf
         }
 
         'AddFiles' {
@@ -340,7 +343,7 @@ try {
             if ([System.IO.Directory]::Exists($workingDir)) { $dlg.InitialDirectory = $workingDir }
 
             $entries = New-Object 'System.Collections.Generic.List[object]'
-            foreach ($x in @(Convert-AllItemsToEntries -AllItems $ctx.allItems)) { [void]$entries.Add($x) }
+            foreach ($x in (Convert-AllItemsToEntries -AllItems $ctx.allItems)) { [void]$entries.Add($x) }
             $existing = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
             foreach ($e in $entries) { [void]$existing.Add($e.Path) }
 
@@ -365,7 +368,7 @@ try {
                 }
                 Send-Log "$added PDF-Motiv(e) hinzugefügt." 'ok'
             }
-            Render-State -Entries @($entries) -TargetPages $targetPages -Qpdf $qpdf
+            Render-State -Entries $entries.ToArray() -TargetPages $targetPages -Qpdf $qpdf
         }
 
         'ClearList' {
@@ -373,12 +376,12 @@ try {
         }
 
         'CheckTotals' {
-            $entries = @(Convert-AllItemsToEntries -AllItems $ctx.allItems)
+            $entries = Convert-AllItemsToEntries -AllItems $ctx.allItems
             Render-State -Entries $entries -TargetPages $targetPages -Qpdf $qpdf
         }
 
         'DistributeEvenly' {
-            $entries = @(Convert-AllItemsToEntries -AllItems $ctx.allItems)
+            $entries = Convert-AllItemsToEntries -AllItems $ctx.allItems
             $sel = @($entries | Where-Object { $_.Checked })
             if ($sel.Count -eq 0) { throw 'Bitte mindestens ein Motiv anhaken.' }
 
@@ -416,7 +419,7 @@ try {
             if (-not $qpdf) {
                 throw 'qpdf.exe wurde nicht gefunden. Bitte qpdf installieren oder in den PATH aufnehmen.'
             }
-            $entries = @(Convert-AllItemsToEntries -AllItems $ctx.allItems)
+            $entries = Convert-AllItemsToEntries -AllItems $ctx.allItems
             $active = @($entries | Where-Object { $_.Checked -and $_.Copies -gt 0 })
             if ($active.Count -eq 0) {
                 throw "Keine Motive mit Anzahl > 0 ausgewählt.`n`nTipp: Trage in der Spalte 'Anzahl' eine Zahl ein oder klicke auf 'Gleichmäßig verteilen'."
