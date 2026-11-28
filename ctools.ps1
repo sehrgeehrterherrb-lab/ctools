@@ -306,7 +306,7 @@ $script:UpdateRunner = $null
 [xml]$xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="ctools" Height="740" Width="1080" MinHeight="560" MinWidth="820"
+        Title="ctools" Height="760" Width="1240" MinHeight="560" MinWidth="920"
         WindowStartupLocation="CenterScreen" Background="#F4F6F9" FontFamily="Segoe UI">
     <Window.Resources>
         <Style x:Key="RibbonBtnBase" TargetType="Button">
@@ -371,6 +371,8 @@ $script:UpdateRunner = $null
                 </StackPanel>
 
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                    <Button x:Name="BtnToggleTree" Content="Baum" Style="{StaticResource HeaderBtn}"
+                            Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569" ToolTip="Ordnerbaum links ein- oder ausblenden"/>
                     <Button x:Name="BtnSendTo" Content="SendTo einrichten" Style="{StaticResource HeaderBtn}"
                             Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569" ToolTip="Verknüpfung im Windows Senden-an-Menü anlegen"/>
                     <Button x:Name="BtnUpdate" Content="Update prüfen" Style="{StaticResource HeaderBtn}"
@@ -417,14 +419,34 @@ $script:UpdateRunner = $null
             <TextBlock x:Name="TxtToolHint" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="#64748B" FontSize="12"/>
         </DockPanel>
 
-        <!-- Zeile 3: Zentrale Tabelle (links) + Infobereich mit Kacheln (rechts) -->
+        <!-- Zeile 3: Ordnerbaum (links) + Zentrale Tabelle (Mitte) + Infobereich mit Kacheln (rechts) -->
         <Grid Grid.Row="3" Margin="12,4,12,6">
             <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="TreeCol" Width="245" MinWidth="150"/>
+                <ColumnDefinition x:Name="SplitterCol" Width="6"/>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
 
-            <Border Grid.Column="0" Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5">
+            <!-- Linke Spalte: Ordnerbaum -->
+            <Border x:Name="TreeSidebar" Grid.Column="0" Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5" Padding="6">
+                <DockPanel>
+                    <DockPanel DockPanel.Dock="Top" Margin="2,0,0,6">
+                        <TextBlock DockPanel.Dock="Left" Text="Ordnerbaum" FontSize="12" FontWeight="SemiBold" Foreground="#475569" VerticalAlignment="Center"/>
+                        <Button x:Name="BtnRefreshTree" DockPanel.Dock="Right" Content="↻" Width="24" Height="22" Padding="0" Margin="0"
+                                Style="{StaticResource HeaderBtn}" MinHeight="22" FontSize="12" ToolTip="Ordnerbaum aktualisieren"/>
+                    </DockPanel>
+                    <TreeView x:Name="FolderTree" BorderThickness="0" Background="Transparent" FontSize="12.5"
+                              ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto"/>
+                </DockPanel>
+            </Border>
+
+            <!-- Verschiebbare Trennlinie -->
+            <GridSplitter x:Name="TreeSplitter" Grid.Column="1" Width="6" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                          Background="Transparent" Cursor="SizeWE"/>
+
+            <!-- Mittlere Spalte: Zentrale Tabelle -->
+            <Border Grid.Column="2" Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5">
                 <DataGrid x:Name="MainGrid" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
                           IsReadOnly="False" HeadersVisibility="Column" GridLinesVisibility="Horizontal"
                           HorizontalGridLinesBrush="#E2E8F0" RowBackground="#FFFFFF" AlternatingRowBackground="#F8FAFC"
@@ -432,7 +454,8 @@ $script:UpdateRunner = $null
                           FontSize="12.5" RowHeight="28" ColumnHeaderHeight="30"/>
             </Border>
 
-            <Border x:Name="StatsSidebar" Grid.Column="1" Width="250" Margin="10,0,0,0" Visibility="Collapsed"
+            <!-- Rechte Spalte: Infobereich mit Kacheln -->
+            <Border x:Name="StatsSidebar" Grid.Column="3" Width="250" Margin="10,0,0,0" Visibility="Collapsed"
                     Background="#F8FAFC" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5" Padding="8">
                 <DockPanel>
                     <TextBlock DockPanel.Dock="Top" Text="Informationen" FontSize="12" FontWeight="SemiBold"
@@ -484,9 +507,16 @@ $txtWorkingDir      = $window.FindName('TxtWorkingDir')
 $btnUp              = $window.FindName('BtnUp')
 $btnBrowse          = $window.FindName('BtnBrowse')
 $btnOpenExplorer    = $window.FindName('BtnOpenExplorer')
+$btnToggleTree      = $window.FindName('BtnToggleTree')
 $btnSendTo          = $window.FindName('BtnSendTo')
 $btnUpdate          = $window.FindName('BtnUpdate')
 $ribbonTabs         = $window.FindName('RibbonTabs')
+$treeCol            = $window.FindName('TreeCol')
+$splitterCol        = $window.FindName('SplitterCol')
+$treeSidebar        = $window.FindName('TreeSidebar')
+$treeSplitter       = $window.FindName('TreeSplitter')
+$btnRefreshTree     = $window.FindName('BtnRefreshTree')
+$folderTree         = $window.FindName('FolderTree')
 $statsSidebar       = $window.FindName('StatsSidebar')
 $statsPanel         = $window.FindName('StatsPanel')
 $selectionBar       = $window.FindName('SelectionBar')
@@ -927,6 +957,8 @@ $script:PollTimer.add_Tick({
 
         if ($script:RunnerNeedsRefresh -and $null -ne $script:ActiveTool -and $script:ActiveTool.OnActivateAction) {
             $script:RunnerNeedsRefresh = $false
+            Update-WorkingDirBadge -DirPath $script:WorkingDir
+            Initialize-FolderTree -ExpandToPath $script:WorkingDir
             Invoke-ToolAction -Tool $script:ActiveTool -Action $script:ActiveTool.OnActivateAction
         }
     }
@@ -1367,6 +1399,190 @@ function Update-WorkingDirBadge {
     }
 }
 
+# --- Ordnerbaum links (Lazy-Loading, Schnellzugriff & Junction-Markierung) ---
+$script:SuppressTreeSelection = $false
+
+function New-FolderTreeNode {
+    param(
+        [string]$Path,
+        [string]$DisplayName = '',
+        [switch]$IsQuickAccess
+    )
+    $bc = New-Object System.Windows.Media.BrushConverter
+    $item = New-Object System.Windows.Controls.TreeViewItem
+    $item.Tag = $Path
+    $item.Padding = New-Object System.Windows.Thickness(2, 2, 4, 2)
+
+    $isJunction = $false
+    try {
+        if ([System.IO.Directory]::Exists($Path)) {
+            $attr = [System.IO.File]::GetAttributes($Path)
+            $isJunction = (($attr -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+        }
+    } catch {}
+
+    $label = if (-not [string]::IsNullOrWhiteSpace($DisplayName)) { $DisplayName } else {
+        $leaf = [System.IO.Path]::GetFileName($Path.TrimEnd('\'))
+        if ([string]::IsNullOrWhiteSpace($leaf)) { $Path } else { $leaf }
+    }
+
+    $tb = New-Object System.Windows.Controls.TextBlock
+    if ($IsQuickAccess) {
+        $tb.Text = "★ $label"
+        $tb.FontWeight = 'SemiBold'
+        $tb.Foreground = $bc.ConvertFromString('#1D4ED8')
+    } elseif ($isJunction) {
+        $tb.Text = "🔗 $label"
+        $tb.FontWeight = 'SemiBold'
+        $tb.Foreground = $bc.ConvertFromString('#B45309')
+        $item.ToolTip = "Ausgelagerter Ordner (Junction): $Path"
+    } else {
+        $tb.Text = "📁 $label"
+        $tb.Foreground = $bc.ConvertFromString('#1E293B')
+    }
+    $item.Header = $tb
+
+    # Dummy-Eintrag für Lazy-Loading, falls mindestens ein Unterordner existiert
+    $hasSub = $false
+    try {
+        $enum = [System.IO.Directory]::EnumerateDirectories($Path)
+        $it = $enum.GetEnumerator()
+        try {
+            while ($it.MoveNext()) {
+                $subAttr = [System.IO.File]::GetAttributes($it.Current)
+                if (($subAttr -band [System.IO.FileAttributes]::Hidden) -eq 0 -and
+                    ($subAttr -band [System.IO.FileAttributes]::System) -eq 0) {
+                    $hasSub = $true
+                    break
+                }
+            }
+        } finally { $it.Dispose() }
+    } catch {}
+
+    if ($hasSub) {
+        $dummy = New-Object System.Windows.Controls.TreeViewItem
+        $dummy.Tag = '__DUMMY__'
+        [void]$item.Items.Add($dummy)
+    }
+
+    $item.add_Expanded({
+        param($s, $e)
+        if ($e.OriginalSource -ne $s) { return }
+        if ($s.Items.Count -eq 1 -and $s.Items[0].Tag -eq '__DUMMY__') {
+            $s.Items.Clear()
+            $dirPath = [string]$s.Tag
+            try {
+                $subs = @(Get-ChildItem -LiteralPath $dirPath -Directory -ErrorAction SilentlyContinue | Sort-Object Name)
+                foreach ($sub in $subs) {
+                    [void]$s.Items.Add((New-FolderTreeNode -Path $sub.FullName))
+                }
+            } catch {}
+        }
+    })
+
+    return $item
+}
+
+function Expand-TreeNodeToPath {
+    param(
+        [System.Windows.Controls.TreeViewItem]$Node,
+        [string]$TargetPath
+    )
+    $nodePath = ([string]$Node.Tag).TrimEnd('\')
+    $targetNorm = $TargetPath.TrimEnd('\')
+    if ([string]::Equals($nodePath, $targetNorm, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $Node.IsSelected = $true
+        $Node.BringIntoView()
+        return $true
+    }
+    if (-not $targetNorm.StartsWith($nodePath + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $false
+    }
+    $Node.IsExpanded = $true
+    foreach ($child in $Node.Items) {
+        if ($child -is [System.Windows.Controls.TreeViewItem] -and $child.Tag -ne '__DUMMY__') {
+            if (Expand-TreeNodeToPath -Node $child -TargetPath $targetNorm) { return $true }
+        }
+    }
+    return $false
+}
+
+function Initialize-FolderTree {
+    param([string]$ExpandToPath = '')
+    $script:SuppressTreeSelection = $true
+    try {
+        $folderTree.Items.Clear()
+
+        # Schnellzugriff: Benutzer-spezifischer Projekt-Stamm
+        $quickRoot = if ($env:USERNAME -ieq 'carme') {
+            'C:\Users\carme\Desktop\Bildbearbeitung'
+        } else {
+            'C:\Test\ctools_quelle'
+        }
+        if ([System.IO.Directory]::Exists($quickRoot)) {
+            $qNode = New-FolderTreeNode -Path $quickRoot -DisplayName ([System.IO.Path]::GetFileName($quickRoot)) -IsQuickAccess
+            [void]$folderTree.Items.Add($qNode)
+        }
+
+        # Bereite Laufwerke
+        foreach ($drv in ([System.IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady })) {
+            $lbl = if ($drv.VolumeLabel) { "$($drv.Name.TrimEnd('\')) ($($drv.VolumeLabel))" } else { $drv.Name.TrimEnd('\') }
+            [void]$folderTree.Items.Add((New-FolderTreeNode -Path $drv.RootDirectory.FullName -DisplayName $lbl))
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($ExpandToPath) -and [System.IO.Directory]::Exists($ExpandToPath)) {
+            $expanded = $false
+            foreach ($rootNode in $folderTree.Items) {
+                if ($rootNode -is [System.Windows.Controls.TreeViewItem]) {
+                    if (Expand-TreeNodeToPath -Node $rootNode -TargetPath $ExpandToPath) {
+                        $expanded = $true
+                        break
+                    }
+                }
+            }
+            if (-not $expanded -and $folderTree.Items.Count -gt 0) {
+                $folderTree.Items[0].IsExpanded = $true
+            }
+        } elseif ($folderTree.Items.Count -gt 0) {
+            $folderTree.Items[0].IsExpanded = $true
+        }
+    } finally {
+        $script:SuppressTreeSelection = $false
+    }
+}
+
+$folderTree.add_SelectedItemChanged({
+    param($s, $e)
+    if ($script:SuppressTreeSelection) { return }
+    $sel = $folderTree.SelectedItem
+    if ($sel -is [System.Windows.Controls.TreeViewItem] -and $sel.Tag -and $sel.Tag -ne '__DUMMY__') {
+        $p = [string]$sel.Tag
+        if ([System.IO.Directory]::Exists($p) -and -not [string]::Equals($p.TrimEnd('\'), $script:WorkingDir.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase)) {
+            Set-WorkingDir -NewDir $p
+        }
+    }
+})
+
+$btnRefreshTree.add_Click({
+    Initialize-FolderTree -ExpandToPath $script:WorkingDir
+})
+
+$btnToggleTree.add_Click({
+    if ($treeSidebar.Visibility -eq 'Visible') {
+        $treeSidebar.Visibility = 'Collapsed'
+        $treeSplitter.Visibility = 'Collapsed'
+        $treeCol.MinWidth = 0
+        $treeCol.Width = New-Object System.Windows.GridLength(0)
+        $splitterCol.Width = New-Object System.Windows.GridLength(0)
+    } else {
+        $treeSidebar.Visibility = 'Visible'
+        $treeSplitter.Visibility = 'Visible'
+        $treeCol.MinWidth = 150
+        $treeCol.Width = New-Object System.Windows.GridLength(245)
+        $splitterCol.Width = New-Object System.Windows.GridLength(6)
+    }
+})
+
 function Set-WorkingDir {
     param([string]$NewDir)
     if ([string]::IsNullOrWhiteSpace($NewDir) -or -not [System.IO.Directory]::Exists($NewDir)) { return }
@@ -1500,6 +1716,7 @@ $window.add_Closing({
 # Beim Start erstes Modul aktivieren & optionalen stillen Git-Check starten
 $window.add_ContentRendered({
     Update-WorkingDirBadge -DirPath $script:WorkingDir
+    Initialize-FolderTree -ExpandToPath $script:WorkingDir
     Write-AppLog "ctools $($script:VersionInfo.Display) gestartet. Ordner: $($script:WorkingDir)" 'info'
     if ($ribbonTabs.Items.Count -gt 0) {
         $ribbonTabs.SelectedIndex = 0
