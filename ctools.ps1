@@ -390,6 +390,7 @@ $script:UpdateRunner = $null
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <TextBlock Grid.Column="0" Text="Ordner:" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="12"/>
                     <Border x:Name="FolderStateBorder" Grid.Column="1" CornerRadius="4" Padding="7,2" Margin="0,0,6,0" VerticalAlignment="Center" Background="#065F46">
@@ -397,11 +398,13 @@ $script:UpdateRunner = $null
                     </Border>
                     <ComboBox x:Name="TxtWorkingDir" Grid.Column="2" IsEditable="True" VerticalContentAlignment="Center" Height="27"
                               FontSize="12.5" ToolTip="Pfad eintippen + Enter, oder Pfeil ▾ für zuletzt besuchte Ordner"/>
-                    <Button x:Name="BtnUp" Grid.Column="3" Content="↑" Width="30" Style="{StaticResource HeaderBtn}"
+                    <Button x:Name="BtnBack" Grid.Column="3" Content="←" Width="30" IsEnabled="False" Style="{StaticResource HeaderBtn}"
+                            Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569" ToolTip="Zurück zur vorherigen Ansicht / Suchliste"/>
+                    <Button x:Name="BtnUp" Grid.Column="4" Content="↑" Width="30" Style="{StaticResource HeaderBtn}"
                             Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569" ToolTip="Eine Ordnerebene höher (cd ..)"/>
-                    <Button x:Name="BtnBrowse" Grid.Column="4" Content="Durchsuchen…" Style="{StaticResource HeaderBtn}"
+                    <Button x:Name="BtnBrowse" Grid.Column="5" Content="Durchsuchen…" Style="{StaticResource HeaderBtn}"
                             Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569"/>
-                    <Button x:Name="BtnOpenExplorer" Grid.Column="5" Content="Explorer" Style="{StaticResource HeaderBtn}"
+                    <Button x:Name="BtnOpenExplorer" Grid.Column="6" Content="Explorer" Style="{StaticResource HeaderBtn}"
                             Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569"/>
                 </Grid>
             </DockPanel>
@@ -461,6 +464,16 @@ $script:UpdateRunner = $null
             <Border x:Name="StatsSidebar" Grid.Column="3" Width="260" Margin="10,0,0,0" Visibility="Collapsed"
                     Background="#F8FAFC" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5" Padding="8">
                 <DockPanel>
+                    <Border x:Name="SelectedFolderCard" DockPanel.Dock="Top" Visibility="Collapsed" Margin="0,0,0,10"
+                            Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Padding="10,8">
+                        <StackPanel>
+                            <TextBlock Text="Ausgewählter Ordner" FontSize="11" Foreground="#64748B"/>
+                            <TextBlock x:Name="TxtSelectedFolderName" Text="" FontSize="13" FontWeight="SemiBold" Foreground="#0F172A"
+                                       TextTrimming="CharacterEllipsis" Margin="0,2,0,6"/>
+                            <Button x:Name="BtnOpenSelectedFolder" Content="Im Explorer öffnen" Style="{StaticResource RibbonBtnBase}"
+                                    Background="#EFF6FF" Foreground="#1D4ED8" BorderBrush="#93C5FD" Margin="0"/>
+                        </StackPanel>
+                    </Border>
                     <Border x:Name="PreviewCard" DockPanel.Dock="Top" Visibility="Collapsed" Margin="0,0,0,10"
                             Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Padding="8">
                         <StackPanel>
@@ -523,23 +536,27 @@ $window = [Windows.Markup.XamlReader]::Load($reader)
 $txtVersion         = $window.FindName('TxtVersion')
 $folderStateBorder  = $window.FindName('FolderStateBorder')
 $txtFolderState     = $window.FindName('TxtFolderState')
-$txtWorkingDir      = $window.FindName('TxtWorkingDir')
-$btnUp              = $window.FindName('BtnUp')
-$btnBrowse          = $window.FindName('BtnBrowse')
-$btnOpenExplorer    = $window.FindName('BtnOpenExplorer')
-$btnToggleTree      = $window.FindName('BtnToggleTree')
-$btnToggleLog       = $window.FindName('BtnToggleLog')
-$btnSendTo          = $window.FindName('BtnSendTo')
-$btnUpdate          = $window.FindName('BtnUpdate')
-$ribbonTabs         = $window.FindName('RibbonTabs')
-$treeCol            = $window.FindName('TreeCol')
-$splitterCol        = $window.FindName('SplitterCol')
-$treeSidebar        = $window.FindName('TreeSidebar')
-$treeSplitter       = $window.FindName('TreeSplitter')
-$btnRefreshTree     = $window.FindName('BtnRefreshTree')
-$folderTree         = $window.FindName('FolderTree')
-$statsSidebar       = $window.FindName('StatsSidebar')
-$previewCard        = $window.FindName('PreviewCard')
+$txtWorkingDir         = $window.FindName('TxtWorkingDir')
+$btnBack               = $window.FindName('BtnBack')
+$btnUp                 = $window.FindName('BtnUp')
+$btnBrowse             = $window.FindName('BtnBrowse')
+$btnOpenExplorer       = $window.FindName('BtnOpenExplorer')
+$btnToggleTree         = $window.FindName('BtnToggleTree')
+$btnToggleLog          = $window.FindName('BtnToggleLog')
+$btnSendTo             = $window.FindName('BtnSendTo')
+$btnUpdate             = $window.FindName('BtnUpdate')
+$ribbonTabs            = $window.FindName('RibbonTabs')
+$treeCol               = $window.FindName('TreeCol')
+$splitterCol           = $window.FindName('SplitterCol')
+$treeSidebar           = $window.FindName('TreeSidebar')
+$treeSplitter          = $window.FindName('TreeSplitter')
+$btnRefreshTree        = $window.FindName('BtnRefreshTree')
+$folderTree            = $window.FindName('FolderTree')
+$statsSidebar          = $window.FindName('StatsSidebar')
+$selectedFolderCard    = $window.FindName('SelectedFolderCard')
+$txtSelectedFolderName = $window.FindName('TxtSelectedFolderName')
+$btnOpenSelectedFolder = $window.FindName('BtnOpenSelectedFolder')
+$previewCard           = $window.FindName('PreviewCard')
 $imgPreview         = $window.FindName('ImgPreview')
 $txtPreviewCaption  = $window.FindName('TxtPreviewCaption')
 $btnOpenPreviewFile = $window.FindName('BtnOpenPreviewFile')
@@ -631,8 +648,14 @@ function Update-SelectionCounter {
     }
 }
 
+$script:LastStatsItems = @()
+$script:LastTableEvent = $null
+$script:NavHistory = New-Object 'System.Collections.Generic.List[object]'
+$script:SelectedFolderPath = ''
+
 function Render-Stats {
     param([object[]]$Items)
+    $script:LastStatsItems = @($Items)
     $statsPanel.Children.Clear()
     if ($null -eq $Items -or $Items.Count -eq 0) {
         $statsSidebar.Visibility = 'Collapsed'
@@ -700,6 +723,7 @@ function Render-Stats {
 
 function Render-Table {
     param($EventObj)
+    $script:LastTableEvent = $EventObj
     $mainGrid.Columns.Clear()
     $mainGrid.ItemsSource = $null
 
@@ -1422,6 +1446,8 @@ $ribbonTabs.add_SelectionChanged({
         $script:ActiveTool = $tool
         $txtToolHint.Text = $tool.Description
         $statsPanel.Children.Clear()
+        $selectedFolderCard.Visibility = 'Collapsed'
+        $script:SelectedFolderPath = ''
         $previewCard.Visibility = 'Collapsed'
         $imgPreview.Source = $null
         $statsSidebar.Visibility = 'Collapsed'
@@ -1754,18 +1780,64 @@ $btnToggleLog.add_Click({
     Set-LogVisibility -Visible ($logBorder.Visibility -ne 'Visible')
 })
 
+function Push-NavHistory {
+    if ([string]::IsNullOrWhiteSpace($script:WorkingDir)) { return }
+    $entry = [pscustomobject]@{
+        WorkingDir = $script:WorkingDir
+        ToolId     = if ($null -ne $script:ActiveTool) { [string]$script:ActiveTool.Id } else { '' }
+        StatsItems = $script:LastStatsItems
+        TableEvent = $script:LastTableEvent
+        StatusText = $txtStatus.Text
+    }
+    [void]$script:NavHistory.Add($entry)
+    while ($script:NavHistory.Count -gt 30) { $script:NavHistory.RemoveAt(0) }
+    $btnBack.IsEnabled = ($script:NavHistory.Count -gt 0)
+}
+
 function Set-WorkingDir {
-    param([string]$NewDir)
+    param([string]$NewDir, [switch]$SkipHistory)
     if ([string]::IsNullOrWhiteSpace($NewDir) -or -not [System.IO.Directory]::Exists($NewDir)) { return }
+    if (-not $SkipHistory -and -not [string]::Equals($NewDir.TrimEnd('\'), $script:WorkingDir.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase)) {
+        Push-NavHistory
+    }
     $oldDir = $script:WorkingDir
     $script:WorkingDir = $NewDir
     Add-RecentDir -DirPath $NewDir
     Sync-WorkingDirFolderControls -OldDir $oldDir -NewDir $NewDir
     Update-WorkingDirBadge -DirPath $NewDir
+    $selectedFolderCard.Visibility = 'Collapsed'
+    $script:SelectedFolderPath = ''
     if ($null -ne $script:ActiveTool -and $script:ActiveTool.OnActivateAction) {
         Invoke-ToolAction -Tool $script:ActiveTool -Action $script:ActiveTool.OnActivateAction
     }
 }
+
+$btnBack.add_Click({
+    if ($script:NavHistory.Count -eq 0) { return }
+    $lastIdx = $script:NavHistory.Count - 1
+    $prev = $script:NavHistory[$lastIdx]
+    $script:NavHistory.RemoveAt($lastIdx)
+    $btnBack.IsEnabled = ($script:NavHistory.Count -gt 0)
+
+    $oldDir = $script:WorkingDir
+    $script:WorkingDir = $prev.WorkingDir
+    Add-RecentDir -DirPath $prev.WorkingDir
+    Sync-WorkingDirFolderControls -OldDir $oldDir -NewDir $prev.WorkingDir
+    Update-WorkingDirBadge -DirPath $prev.WorkingDir
+    $selectedFolderCard.Visibility = 'Collapsed'
+    $script:SelectedFolderPath = ''
+
+    # Falls eine gespeicherte Ansicht/Suchliste vorhanden ist, sofort (ohne Neuscan) wiederherstellen!
+    if ($null -ne $prev.TableEvent) {
+        if ($prev.StatsItems -and $prev.StatsItems.Count -gt 0) {
+            Render-Stats -Items $prev.StatsItems
+        }
+        Render-Table -EventObj $prev.TableEvent
+        $txtStatus.Text = if ($prev.StatusText) { $prev.StatusText } else { 'Vorherige Ansicht wiederhergestellt.' }
+    } elseif ($null -ne $script:ActiveTool -and $script:ActiveTool.OnActivateAction) {
+        Invoke-ToolAction -Tool $script:ActiveTool -Action $script:ActiveTool.OnActivateAction
+    }
+})
 
 $txtWorkingDir.add_SelectionChanged({
     if ($script:SuppressComboSelection) { return }
@@ -1912,6 +1984,23 @@ function Update-PreviewForSelectedRow {
                 }
             }
         }
+        # Fall A: Markierte Zeile ist ein Ordner -> Karte "Im Explorer öffnen" anzeigen
+        if (-not [string]::IsNullOrWhiteSpace($path) -and [System.IO.Directory]::Exists($path)) {
+            $previewCard.Visibility = 'Collapsed'
+            $imgPreview.Source = $null
+            $script:CurrentPreviewPath = ''
+            $script:SelectedFolderPath = $path
+            $leaf = [System.IO.Path]::GetFileName($path.TrimEnd('\'))
+            $txtSelectedFolderName.Text = if ($leaf) { $leaf } else { $path }
+            $txtSelectedFolderName.ToolTip = $path
+            $selectedFolderCard.Visibility = 'Visible'
+            $statsSidebar.Visibility = 'Visible'
+            return
+        }
+
+        $selectedFolderCard.Visibility = 'Collapsed'
+        $script:SelectedFolderPath = ''
+
         if ([string]::IsNullOrWhiteSpace($path) -or -not [System.IO.File]::Exists($path)) {
             $previewCard.Visibility = 'Collapsed'
             $imgPreview.Source = $null
@@ -1938,6 +2027,12 @@ function Update-PreviewForSelectedRow {
 
 $mainGrid.add_SelectionChanged({
     Update-PreviewForSelectedRow
+})
+
+$btnOpenSelectedFolder.add_Click({
+    if ($script:SelectedFolderPath -and [System.IO.Directory]::Exists($script:SelectedFolderPath)) {
+        Start-Process 'explorer.exe' -ArgumentList "`"$($script:SelectedFolderPath)`""
+    }
 })
 
 $btnOpenPreviewFile.add_Click({
