@@ -28,6 +28,7 @@ Add-Type -AssemblyName PresentationFramework
 Add-Type -AssemblyName PresentationCore
 Add-Type -AssemblyName WindowsBase
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Data
 
 # Thread-sicherer Hintergrund-Prozess-Runner in C# (vermeidet PS5.1-Runspace-Probleme bei Async-Events)
@@ -448,10 +449,25 @@ $script:UpdateRunner = $null
                           FontSize="12.5" RowHeight="28" ColumnHeaderHeight="30"/>
             </Border>
 
-            <!-- Rechte Spalte: Infobereich mit Kacheln -->
-            <Border x:Name="StatsSidebar" Grid.Column="3" Width="250" Margin="10,0,0,0" Visibility="Collapsed"
+            <!-- Rechte Spalte: Vorschau (bei PDF/Bild) + Infobereich mit Kacheln -->
+            <Border x:Name="StatsSidebar" Grid.Column="3" Width="260" Margin="10,0,0,0" Visibility="Collapsed"
                     Background="#F8FAFC" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5" Padding="8">
                 <DockPanel>
+                    <Border x:Name="PreviewCard" DockPanel.Dock="Top" Visibility="Collapsed" Margin="0,0,0,10"
+                            Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Padding="8">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,5">
+                                <TextBlock DockPanel.Dock="Left" Text="Vorschau" FontSize="11.5" FontWeight="SemiBold" Foreground="#475569" VerticalAlignment="Center"/>
+                                <Button x:Name="BtnOpenPreviewFile" DockPanel.Dock="Right" Content="Öffnen" Padding="6,1" MinHeight="20" Height="20"
+                                        FontSize="10.5" Style="{StaticResource HeaderBtn}" Margin="0"/>
+                            </DockPanel>
+                            <Border Background="#F1F5F9" CornerRadius="4" Height="215" Padding="4" HorizontalAlignment="Stretch">
+                                <Image x:Name="ImgPreview" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+                            </Border>
+                            <TextBlock x:Name="TxtPreviewCaption" Text="" FontSize="11" Foreground="#64748B" Margin="0,5,0,0"
+                                       TextTrimming="CharacterEllipsis" HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
                     <TextBlock DockPanel.Dock="Top" Text="Informationen" FontSize="12" FontWeight="SemiBold"
                                Foreground="#475569" Margin="2,0,0,8"/>
                     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -515,6 +531,10 @@ $treeSplitter       = $window.FindName('TreeSplitter')
 $btnRefreshTree     = $window.FindName('BtnRefreshTree')
 $folderTree         = $window.FindName('FolderTree')
 $statsSidebar       = $window.FindName('StatsSidebar')
+$previewCard        = $window.FindName('PreviewCard')
+$imgPreview         = $window.FindName('ImgPreview')
+$txtPreviewCaption  = $window.FindName('TxtPreviewCaption')
+$btnOpenPreviewFile = $window.FindName('BtnOpenPreviewFile')
 $statsPanel         = $window.FindName('StatsPanel')
 $selectionBar       = $window.FindName('SelectionBar')
 $btnSelectAll       = $window.FindName('BtnSelectAll')
@@ -1394,6 +1414,8 @@ $ribbonTabs.add_SelectionChanged({
         $script:ActiveTool = $tool
         $txtToolHint.Text = $tool.Description
         $statsPanel.Children.Clear()
+        $previewCard.Visibility = 'Collapsed'
+        $imgPreview.Source = $null
         $statsSidebar.Visibility = 'Collapsed'
         $mainGrid.Columns.Clear()
         $mainGrid.ItemsSource = $null
@@ -1706,6 +1728,174 @@ function Set-WorkingDir {
         Invoke-ToolAction -Tool $script:ActiveTool -Action $script:ActiveTool.OnActivateAction
     }
 }
+
+# --- Hybrid-Vorschaubild (1. Windows Shell / PowerToys Thumbnail-Provider, 2. Ghostscript-Fallback für PDFs) ---
+$script:PreviewCache = @{}
+$script:CurrentPreviewPath = ''
+$script:GhostscriptExeCache = $null
+
+function Initialize-ShellThumbnailHelper {
+    if ('Ctools.ShellThumbnail' -as [type]) { return }
+    Add-Type -Language CSharp -ReferencedAssemblies System.Drawing -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+
+namespace Ctools {
+    public static class ShellThumbnail {
+        [StructLayout(LayoutKind.Sequential)]
+        public struct SIZE { public int cx; public int cy; public SIZE(int x, int y) { cx = x; cy = y; } }
+
+        [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b")]
+        interface IShellItemImageFactory {
+            [PreserveSig] int GetImage(SIZE size, int flags, out IntPtr phbm);
+        }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+        static extern void SHCreateItemFromParsingName(string pszPath, IntPtr pbc, [MarshalAs(UnmanagedType.LPStruct)] Guid riid, out IShellItemImageFactory ppv);
+
+        [DllImport("gdi32.dll")]
+        static extern bool DeleteObject(IntPtr hObject);
+
+        public static byte[] GetPngBytes(string path, int maxSize) {
+            try {
+                IShellItemImageFactory factory;
+                SHCreateItemFromParsingName(path, IntPtr.Zero, new Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"), out factory);
+                IntPtr hbm;
+                int hr = factory.GetImage(new SIZE(maxSize, maxSize), 0x08 | 0x01, out hbm); // THUMBNAILONLY | BIGGERSIZEOK
+                if (hr != 0 || hbm == IntPtr.Zero) return null;
+                try {
+                    using (var bmp = Image.FromHbitmap(hbm))
+                    using (var ms = new MemoryStream()) {
+                        bmp.Save(ms, ImageFormat.Png);
+                        return ms.ToArray();
+                    }
+                } finally {
+                    DeleteObject(hbm);
+                }
+            } catch {
+                return null;
+            }
+        }
+    }
+}
+'@
+}
+
+function Get-HostGhostscriptExe {
+    if ($null -ne $script:GhostscriptExeCache) { return $script:GhostscriptExeCache }
+    $gsRoot = Join-Path $env:ProgramFiles 'gs'
+    if ([System.IO.Directory]::Exists($gsRoot)) {
+        $found = Get-ChildItem -LiteralPath $gsRoot -Filter 'gswin64c.exe' -File -Recurse -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+        if ($found) { $script:GhostscriptExeCache = $found; return $found }
+    }
+    $cmd = Get-Command 'gswin64c.exe' -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source) { $script:GhostscriptExeCache = $cmd.Source; return $cmd.Source }
+    $script:GhostscriptExeCache = ''
+    return ''
+}
+
+function Get-FilePreviewImage {
+    param([string]$FilePath)
+    if ([string]::IsNullOrWhiteSpace($FilePath) -or -not [System.IO.File]::Exists($FilePath)) { return $null }
+    if ($script:PreviewCache.ContainsKey($FilePath)) { return $script:PreviewCache[$FilePath] }
+
+    $ext = [System.IO.Path]::GetExtension($FilePath).ToLowerInvariant()
+    if ($ext -notin @('.pdf', '.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff', '.mp4', '.mov')) { return $null }
+
+    $pngBytes = $null
+    # Stufe 1: Windows Shell / PowerToys Thumbnail-Cache (~15 ms)
+    try {
+        Initialize-ShellThumbnailHelper
+        $pngBytes = [Ctools.ShellThumbnail]::GetPngBytes($FilePath, 280)
+    } catch {}
+
+    # Stufe 2: Ghostscript-Fallback für PDFs (falls PowerToys-Thumbnail nicht verfügbar)
+    if ($null -eq $pngBytes -and $ext -eq '.pdf') {
+        $gs = Get-HostGhostscriptExe
+        if ($gs) {
+            $tmpPng = Join-Path ([System.IO.Path]::GetTempPath()) ('ctools_prev_' + [Guid]::NewGuid().ToString('N') + '.png')
+            try {
+                $psi = New-Object System.Diagnostics.ProcessStartInfo
+                $psi.FileName = $gs
+                $psi.Arguments = '-dSAFER -dBATCH -dNOPAUSE -dNOPROMPT -sDEVICE=png16m -r72 -dFirstPage=1 -dLastPage=1 "-sOutputFile=' + $tmpPng + '" "' + $FilePath + '"'
+                $psi.UseShellExecute = $false
+                $psi.CreateNoWindow = $true
+                $p = [System.Diagnostics.Process]::Start($psi)
+                [void]$p.WaitForExit(5000)
+                if ([System.IO.File]::Exists($tmpPng) -and (Get-Item -LiteralPath $tmpPng).Length -gt 0) {
+                    $pngBytes = [System.IO.File]::ReadAllBytes($tmpPng)
+                }
+            } catch {} finally {
+                if ([System.IO.File]::Exists($tmpPng)) { Remove-Item -LiteralPath $tmpPng -Force -ErrorAction SilentlyContinue }
+            }
+        }
+    }
+
+    if ($null -eq $pngBytes -or $pngBytes.Length -eq 0) { return $null }
+    try {
+        $ms = New-Object System.IO.MemoryStream(,$pngBytes)
+        $bmp = New-Object System.Windows.Media.Imaging.BitmapImage
+        $bmp.BeginInit()
+        $bmp.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+        $bmp.StreamSource = $ms
+        $bmp.EndInit()
+        $bmp.Freeze()
+        $ms.Dispose()
+        if ($script:PreviewCache.Count -gt 80) { $script:PreviewCache.Clear() }
+        $script:PreviewCache[$FilePath] = $bmp
+        return $bmp
+    } catch { return $null }
+}
+
+function Update-PreviewForSelectedRow {
+    try {
+        $path = ''
+        if ($null -ne $mainGrid.SelectedItem -and $mainGrid.SelectedItem -is [System.Data.DataRowView] -and $script:CurrentTableKeyField) {
+            $idx = [int]$mainGrid.SelectedItem['_rowIndex']
+            if ($idx -ge 0 -and $idx -lt $script:CurrentRowsRaw.Count) {
+                $raw = $script:CurrentRowsRaw[$idx]
+                if ($raw.PSObject.Properties[$script:CurrentTableKeyField]) {
+                    $path = [string]$raw.($script:CurrentTableKeyField)
+                }
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($path) -or -not [System.IO.File]::Exists($path)) {
+            $previewCard.Visibility = 'Collapsed'
+            $imgPreview.Source = $null
+            $script:CurrentPreviewPath = ''
+            return
+        }
+        $img = Get-FilePreviewImage -FilePath $path
+        if ($null -ne $img) {
+            $script:CurrentPreviewPath = $path
+            $imgPreview.Source = $img
+            $txtPreviewCaption.Text = [System.IO.Path]::GetFileName($path)
+            $txtPreviewCaption.ToolTip = $path
+            $previewCard.Visibility = 'Visible'
+            $statsSidebar.Visibility = 'Visible'
+        } else {
+            $previewCard.Visibility = 'Collapsed'
+            $imgPreview.Source = $null
+            $script:CurrentPreviewPath = ''
+        }
+    } catch {
+        $previewCard.Visibility = 'Collapsed'
+    }
+}
+
+$mainGrid.add_SelectionChanged({
+    Update-PreviewForSelectedRow
+})
+
+$btnOpenPreviewFile.add_Click({
+    if ($script:CurrentPreviewPath -and [System.IO.File]::Exists($script:CurrentPreviewPath)) {
+        Start-Process -FilePath $script:CurrentPreviewPath
+    }
+})
 
 # Farbliche Hervorhebung einzelner Tabellenzeilen (z. B. ausgelagerte Junctions)
 $mainGrid.add_LoadingRow({
