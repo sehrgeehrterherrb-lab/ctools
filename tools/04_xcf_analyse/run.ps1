@@ -212,22 +212,21 @@ function Inspect-XcfFile {
             label   = 'Farbtiefe'
             value   = "$precText"
             tone    = 'danger'
-            explain = "32-Bit ($precText) ist extrem ungewöhnlich und deutet fast immer auf ein Versehen hin. Selbst im professionellen Druck (★ print24) reicht 8-Bit völlig aus. Ein Umstellen in GIMP (Bild → Genauigkeit → 8-Bit Ganzzahl) spart sofort ca. 75 % Speicherplatz!"
+            explain = "32-Bit ($precText) ist für Grafik- und Druckvorlagen deutlich überdimensioniert und deutet meist auf ein Versehen hin. Für Master-Vorlagen in GIMP ist 16-Bit Ganzzahl (Integer) die ideale Wahl: volle Farbpräzision ohne Tonwertabrisse bei deutlich kleinerer Datei. Erst im letzten Schritt beim Export für die Druckerei (★ print24) sollte auf 8-Bit heruntergerechnet werden. Tipp in GIMP: Bild → Genauigkeit → 16-Bit-Ganzzahl."
         })
     } elseif ($is16Bit) {
-        [void]$badges.Add('16-Bit')
         $detailItems.Add(@{
             label   = 'Farbtiefe'
             value   = "$precText"
-            tone    = 'normal'
-            explain = "16-Bit benötigt ca. doppelt so viel Speicher wie 8-Bit. Für ★ print24 Druckvorlagen und Web-Grafiken reicht 8-Bit in der Regel völlig aus."
+            tone    = 'ok'
+            explain = "Optimal für Master-Vorlagen in GIMP! 16-Bit Ganzzahl bietet genug Reserven für sanfte Farbverläufe und Nachbearbeitungen bei überschaubarer Dateigröße. Erst im letzten Export-Schritt für die Druckerei (★ print24) auf 8-Bit herunterrechnen."
         })
     } else {
         $detailItems.Add(@{
             label   = 'Farbtiefe'
             value   = "$precText"
-            tone    = 'ok'
-            explain = "Optimal – 8-Bit ist der Standard für ★ print24 Druckvorlagen, Etsy und Social Media."
+            tone    = 'normal'
+            explain = "Kompakt und direkt passend für den finalen Druck (★ print24) sowie Web/Etsy. Für einfache oder bereits fertige Dateien völlig in Ordnung – bei neuen, aufwendigen Master-Vorlagen mit feinen Farbverläufen empfiehlt sich in GIMP jedoch 16-Bit Ganzzahl als Arbeitsformat (und erst beim finalen Export auf 8-Bit umstellen)."
         })
     }
 
