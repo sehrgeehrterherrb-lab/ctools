@@ -224,7 +224,15 @@ function Get-AppVersionInfo {
 function Install-SendToShortcut {
     $icoPath = Join-Path $script:AppRoot 'ctools.ico'
     $iconLoc = if ([System.IO.File]::Exists($icoPath)) { "$icoPath,0" } else { "$env:SystemRoot\System32\shell32.dll,21" }
-    $argsStr = '-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "' + (Join-Path $script:AppRoot 'ctools.ps1') + '"'
+    $wscriptExe = Join-Path $env:SystemRoot 'System32\wscript.exe'
+    $vbsPath = Join-Path $script:AppRoot 'ctools.vbs'
+    if ([System.IO.File]::Exists($vbsPath)) {
+        $targetExe = $wscriptExe
+        $argsStr = '"' + $vbsPath + '"'
+    } else {
+        $targetExe = $script:PowerShellExe
+        $argsStr = '-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "' + (Join-Path $script:AppRoot 'ctools.ps1') + '"'
+    }
 
     $shell = New-Object -ComObject WScript.Shell
 
@@ -232,7 +240,7 @@ function Install-SendToShortcut {
     $sendTo = [Environment]::GetFolderPath('SendTo')
     $shortcutPath = Join-Path $sendTo 'Hier ctools öffnen.lnk'
     $sc = $shell.CreateShortcut($shortcutPath)
-    $sc.TargetPath = $script:PowerShellExe
+    $sc.TargetPath = $targetExe
     $sc.Arguments = $argsStr
     $sc.WorkingDirectory = $script:AppRoot
     $sc.Description = 'ctools für den ausgewählten Ordner öffnen'
@@ -243,7 +251,7 @@ function Install-SendToShortcut {
     $startMenu = [Environment]::GetFolderPath('Programs')
     $startShortcutPath = Join-Path $startMenu 'ctools.lnk'
     $sc2 = $shell.CreateShortcut($startShortcutPath)
-    $sc2.TargetPath = $script:PowerShellExe
+    $sc2.TargetPath = $targetExe
     $sc2.Arguments = $argsStr
     $sc2.WorkingDirectory = $script:AppRoot
     $sc2.Description = 'ctools (öffnet automatisch den aktiven Explorer-Ordner)'
