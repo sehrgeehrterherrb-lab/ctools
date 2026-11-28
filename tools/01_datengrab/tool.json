@@ -28,6 +28,12 @@
       "group": "Verschieben",
       "controls": [
         {
+          "type": "checkbox",
+          "id": "restrictToProject",
+          "label": "Nur Projektordner (Schutz)",
+          "default": true
+        },
+        {
           "type": "button",
           "id": "btnBatchArchive",
           "label": "Auswahl → Datengrab",

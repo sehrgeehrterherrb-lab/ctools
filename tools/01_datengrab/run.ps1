@@ -485,14 +485,33 @@ function Test-DirectoryRenameAvailability {
     }
 }
 
+$script:RestrictToProject = $true
+
+function Test-IsSafePath {
+    param([string]$Path)
+    $p = Normalize-Path $Path
+    if ($p.Length -le 3) { return $false } # Kein Laufwerks-Root (z. B. C:\)
+    $tRoot = Normalize-Path $TargetRoot
+    if ((Test-PathEqual $p $tRoot) -or (Test-IsDescendantPath $p $tRoot)) { return $false }
+    $blocked = @($env:SystemRoot, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData) | Where-Object { $_ }
+    foreach ($b in $blocked) {
+        $bn = Normalize-Path $b
+        if ((Test-PathEqual $p $bn) -or (Test-IsDescendantPath $p $bn)) { return $false }
+    }
+    return $true
+}
+
 function Move-DirectoryToArchive {
     param([string]$Path)
     $source = Normalize-Path $Path
     $sourceRootFull = Normalize-Path $SourceRoot
     $targetRootFull = Normalize-Path $TargetRoot
 
-    if (-not (Test-IsDescendantPath $source $sourceRootFull)) {
-        throw "Nur Ordner unterhalb von '$sourceRootFull' dürfen archiviert werden: $source"
+    if (-not (Test-IsSafePath $source)) {
+        throw "Systemordner, Laufwerks-Roots oder das Archivziel selbst dürfen nicht ausgelagert werden: $source"
+    }
+    if ($script:RestrictToProject -and -not (Test-IsDescendantPath $source $sourceRootFull)) {
+        throw "Ordner liegt außerhalb von '$sourceRootFull':`n$source`n`nTipp: Entferne im Ribbon den Haken bei 'Nur Projektordner (Schutz)', um auch andere Ordner freizugeben."
     }
     if (-not [System.IO.Directory]::Exists($source)) { throw "Ordner existiert nicht: $source" }
     $info = Get-Item -LiteralPath $source -Force
@@ -566,8 +585,8 @@ function Restore-DirectoryFromArchive {
     $source = Normalize-Path $Path
     $target = Get-TargetPathForSource $source
 
-    if (-not (Test-IsDescendantPath $source $SourceRoot)) {
-        throw "Junction liegt außerhalb von '$SourceRoot': $source"
+    if ($script:RestrictToProject -and -not (Test-IsDescendantPath $source $SourceRoot)) {
+        throw "Junction liegt außerhalb von '$SourceRoot':`n$source`n`nTipp: Entferne im Ribbon den Haken bei 'Nur Projektordner (Schutz)', um sie wiederherzustellen."
     }
     if (-not [System.IO.Directory]::Exists($target)) { throw "Archivziel fehlt: $target" }
     $meta = Read-Metadata $target
@@ -665,6 +684,7 @@ function Show-Subfolders {
             $isJunction = (($d.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
             $sz = Get-DirectorySizeFast -Root $d.FullName
             $inSource = Test-IsDescendantPath $d.FullName $SourceRoot
+            $isAllowed = (Test-IsSafePath $d.FullName) -and ((-not $script:RestrictToProject) -or $inSource)
 
             $rowTone = ''
             $statusText = if ($isJunction) {
@@ -675,10 +695,14 @@ function Show-Subfolders {
                 $localCount++
                 $localTotalBytes += $sz.Bytes
                 'Lokal'
+            } elseif ($isAllowed) {
+                $localCount++
+                $localTotalBytes += $sz.Bytes
+                'Lokal (freigegeben)'
             } else {
                 $localCount++
                 $localTotalBytes += $sz.Bytes
-                'Außerhalb Quellstamm'
+                'Geschützt (außerhalb Projekt)'
             }
 
             $entries.Add([pscustomobject]@{
@@ -916,14 +940,14 @@ function Invoke-ScanLargeFiles {
     $sorted = $folderMap.Values | Sort-Object LargeBytes -Descending
     foreach ($e in $sorted) {
         $fullSize = Get-DirectorySizeFast -Root $e.Path
-        $canArchive = Test-IsDescendantPath $e.Path $SourceRoot
+        $canArchive = (Test-IsSafePath $e.Path) -and ((-not $script:RestrictToProject) -or (Test-IsDescendantPath $e.Path $SourceRoot))
         $rows.Add(@{
             Path        = $e.Path
             FolderName  = [System.IO.Path]::GetFileName($e.Path)
             LargeCount  = [string]$e.LargeCount
             BiggestFile = "$($e.BiggestName) ($(Format-Bytes $e.BiggestSize))"
             TotalSize   = Format-Bytes $fullSize.Bytes
-            Eligible    = if ($canArchive) { 'Ja' } else { 'Außerhalb Quellstamm' }
+            Eligible    = if ($canArchive) { 'Ja' } else { 'Geschützt (außerhalb Projekt)' }
             _checked    = $canArchive
         })
     }
@@ -951,6 +975,11 @@ try {
     $ctx = [System.IO.File]::ReadAllText($ContextFile, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
     $action = [string]$ctx.action
     $workingDir = [string]$ctx.workingDir
+    if ($ctx.params -and $ctx.params.PSObject.Properties['restrictToProject']) {
+        $script:RestrictToProject = [bool]$ctx.params.restrictToProject
+    } else {
+        $script:RestrictToProject = $true
+    }
 
     switch ($action) {
         'ListSubfolders' {
