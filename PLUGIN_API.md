@@ -119,7 +119,7 @@ Das Modul gibt Events zeilenweise als kompaktes JSON (`ConvertTo-Json -Compress`
 | Event `type` | Felder | Wirkung in der GUI |
 | :--- | :--- | :--- |
 | `stats` | `items`: `[{"label","value","sub","tone"}]` (`tone`: `normal`\|`ok`\|`warn`\|`danger`) | Zeigt kompakte Statistik-Kacheln über der Tabelle an |
-| `table` | `selectable` (bool), `keyField` (string), `columns`: `[{"field","header","width"}]`, `rows`: `[...]` (optional `_checked`: bool, `_rowTone`: `junction`\|`ok`\|`warn`) | Füllt die zentrale Tabelle (mit Checkboxen bei `selectable: true` und optionaler Zeilenfarbe) |
+| `table` | `selectable` (bool), `keyField` (string), `columns`: `[{"field","header","width","editable"}]`, `rows`: `[...]` (optional `_checked`: bool, `_rowTone`: `junction`\|`ok`\|`warn`) | Füllt die zentrale Tabelle (mit Checkboxen, optional editierbaren Zellen und Zeilenfarbe) |
 | `progress` | `percent` (0..100 oder -1 für unbestimmt), `text` (string) | Aktualisiert Fortschrittsbalken und Statuszeile |
 | `log` | `level` (`info`\|`ok`\|`warn`\|`error`), `text` (string) | Schreibt eine Zeile ins Log-Fenster |
 | `message` | `level` (`info`\|`warn`\|`error`), `title`, `text` | Zeigt eine Dialogmeldung |

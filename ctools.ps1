@@ -729,8 +729,13 @@ function Render-Table {
     foreach ($c in $columns) {
         $txtCol = New-Object System.Windows.Controls.DataGridTextColumn
         $txtCol.Header = [string]$c.header
-        $txtCol.IsReadOnly = $true
-        $txtCol.Binding = New-Object System.Windows.Data.Binding([string]$c.field)
+        $isEditable = ($c.PSObject.Properties['editable'] -and $c.editable -eq $true)
+        $txtCol.IsReadOnly = (-not $isEditable)
+        $colBinding = New-Object System.Windows.Data.Binding([string]$c.field)
+        if ($isEditable) {
+            $colBinding.UpdateSourceTrigger = [System.Windows.Data.UpdateSourceTrigger]::PropertyChanged
+        }
+        $txtCol.Binding = $colBinding
         if ($c.PSObject.Properties['width'] -and [int]$c.width -gt 0) {
             $txtCol.Width = [int]$c.width
         } else {
@@ -784,21 +789,45 @@ function Get-ToolParamValues {
     return $values
 }
 
+function Get-TableRowObject {
+    param([System.Data.DataRow]$DataRow)
+    $rawIdx = [int]$DataRow['_rowIndex']
+    $rawRow = $script:CurrentRowsRaw[$rawIdx]
+    $merged = [ordered]@{}
+    foreach ($prop in $rawRow.PSObject.Properties) {
+        $merged[$prop.Name] = $prop.Value
+    }
+    foreach ($col in $DataRow.Table.Columns) {
+        $cn = $col.ColumnName
+        if ($cn -eq '_rowIndex' -or $cn -eq '_rowTone') { continue }
+        $merged[$cn] = $DataRow[$cn]
+    }
+    $keyVal = ''
+    if ($script:CurrentTableKeyField -and $merged.Contains($script:CurrentTableKeyField)) {
+        $keyVal = [string]$merged[$script:CurrentTableKeyField]
+    }
+    return [pscustomobject]@{
+        key     = $keyVal
+        checked = if ($DataRow.Table.Columns.Contains('_checked')) { [bool]$DataRow['_checked'] } else { $false }
+        row     = [pscustomobject]$merged
+    }
+}
+
+function Get-AllTableItems {
+    $all = New-Object 'System.Collections.Generic.List[object]'
+    if ($null -eq $script:CurrentTable) { return @() }
+    foreach ($dr in $script:CurrentTable.Rows) {
+        $all.Add((Get-TableRowObject -DataRow $dr))
+    }
+    return $all.ToArray()
+}
+
 function Get-SelectedTableItems {
     $selected = New-Object 'System.Collections.Generic.List[object]'
     if (-not $script:CurrentTableSelectable -or $null -eq $script:CurrentTable) { return @() }
     foreach ($dr in $script:CurrentTable.Rows) {
         if ($dr['_checked'] -eq $true) {
-            $rawIdx = [int]$dr['_rowIndex']
-            $rawRow = $script:CurrentRowsRaw[$rawIdx]
-            $keyVal = ''
-            if ($script:CurrentTableKeyField -and $rawRow.PSObject.Properties[$script:CurrentTableKeyField]) {
-                $keyVal = [string]$rawRow.($script:CurrentTableKeyField)
-            }
-            $selected.Add([pscustomobject]@{
-                key = $keyVal
-                row = $rawRow
-            })
+            $selected.Add((Get-TableRowObject -DataRow $dr))
         }
     }
     return $selected.ToArray()
@@ -831,12 +860,19 @@ function Invoke-ToolAction {
         if ($ans -ne [System.Windows.MessageBoxResult]::Yes) { return }
     }
 
+    # Eventuell noch offene Zell-Eingabe im DataGrid vor dem Auslesen abschließen
+    try {
+        [void]$mainGrid.CommitEdit([System.Windows.Controls.DataGridEditingUnit]::Cell, $true)
+        [void]$mainGrid.CommitEdit([System.Windows.Controls.DataGridEditingUnit]::Row, $true)
+    } catch {}
+
     $ctxObj = [ordered]@{
         action        = $Action
         workingDir    = $workingDir
         toolDir       = $Tool.ToolDir
         params        = (Get-ToolParamValues -Tool $Tool)
         selectedItems = @(Get-SelectedTableItems)
+        allItems      = @(Get-AllTableItems)
     }
 
     $tmpFile = Join-Path ([System.IO.Path]::GetTempPath()) ("ctools_ctx_" + [Guid]::NewGuid().ToString('N') + '.json')
@@ -849,7 +885,7 @@ function Invoke-ToolAction {
     $txtStatus.Text = "$($Tool.Title): $Action läuft…"
     Set-BusyState $true
 
-    $argStr = '-NoProfile -ExecutionPolicy Bypass -File "' + $Tool.ScriptPath + '" -ContextFile "' + $tmpFile + '"'
+    $argStr = '-NoProfile -ExecutionPolicy Bypass -STA -File "' + $Tool.ScriptPath + '" -ContextFile "' + $tmpFile + '"'
     $script:Runner = New-Object Ctools.ProcessRunner
     $script:Runner.Start($script:PowerShellExe, $argStr, $Tool.ToolDir)
     $script:PollTimer.Start()

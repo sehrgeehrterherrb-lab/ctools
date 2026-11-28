@@ -1,0 +1,99 @@
+{
+  "id": "sammeldruck",
+  "title": "Sammeldruck",
+  "description": "★ print24 Sammel-PDF (z. B. 1000 Seiten) verlustfrei per qpdf aus mehreren Motiven zusammenstellen – inkl. Seitenzahl-, Format- und 1-GB-Gegenprüfung.",
+  "script": "run.ps1",
+  "onActivateAction": "LoadFolder",
+  "ribbon": [
+    {
+      "group": "Motive",
+      "controls": [
+        {
+          "type": "checkbox",
+          "id": "includeSubfolders",
+          "label": "Unterordner",
+          "default": false
+        },
+        {
+          "type": "button",
+          "id": "btnLoadFolder",
+          "label": "Ordner laden",
+          "action": "LoadFolder",
+          "tooltip": "PDF-Dateien aus dem aktuellen Ordner neu laden"
+        },
+        {
+          "type": "button",
+          "id": "btnAddFiles",
+          "label": "+ PDFs hinzufügen…",
+          "action": "AddFiles",
+          "tooltip": "Weitere PDF-Motive aus beliebigen Ordnern zur Liste hinzufügen"
+        },
+        {
+          "type": "button",
+          "id": "btnClear",
+          "label": "Liste leeren",
+          "action": "ClearList",
+          "tooltip": "Alle Motive aus der aktuellen Zusammenstellung entfernen"
+        }
+      ]
+    },
+    {
+      "group": "★ print24 Aufteilung",
+      "controls": [
+        {
+          "type": "number",
+          "id": "targetPages",
+          "label": "Zielseiten:",
+          "default": 1000,
+          "min": 1,
+          "max": 100000,
+          "width": 68
+        },
+        {
+          "type": "button",
+          "id": "btnDistribute",
+          "label": "Gleichmäßig verteilen",
+          "action": "DistributeEvenly",
+          "style": "accent",
+          "requiresSelection": true,
+          "tooltip": "Verteilt die Zielseiten (z. B. 1000) gleichmäßig auf alle angehakten Motive"
+        },
+        {
+          "type": "button",
+          "id": "btnCheck",
+          "label": "Summen prüfen",
+          "action": "CheckTotals",
+          "tooltip": "Aktualisiert Druckseiten-Summe, Format-Check und Größenschätzung"
+        }
+      ]
+    },
+    {
+      "group": "★ print24 Ausgabe",
+      "controls": [
+        {
+          "type": "folder",
+          "id": "outputDir",
+          "label": "Zielordner:",
+          "default": "{workingDir}",
+          "width": 175
+        },
+        {
+          "type": "text",
+          "id": "outputName",
+          "label": "Datei:",
+          "default": "print24_1000Seiten.pdf",
+          "width": 155
+        },
+        {
+          "type": "button",
+          "id": "btnBuild",
+          "label": "Sammel-PDF erzeugen",
+          "action": "BuildPdf",
+          "style": "primary",
+          "requiresSelection": true,
+          "tooltip": "Erstellt die Sammel-PDF verlustfrei mit qpdf und führt die print24-Gegenprüfung aus"
+        }
+      ]
+    }
+  ]
+}

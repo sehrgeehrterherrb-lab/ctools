@@ -15,7 +15,8 @@ Modulare, schlanke Windows-Tool-Sammlung (PowerShell 5.1 + WPF) für Grafik-, Vi
 - `PLUGIN_API.md` – Vollständiger Vertrag für eigenständige Tool-Module.
 - `docs/DRUCKEREI_PRINT24.md` – Technische Druckanforderungen und Formate der Druckerei (print24: Klappkarten A6, Geschenkanhänger rechteckig/rund, CMYK/ICC, 300 dpi, 2 mm Beschnitt).
 - `tools/01_datengrab/` – Projektordner per NTFS-Junction + SHA-256-Verifizierung auf die große Platte auslagern/zurückholen, Speicherplatz-Statistik & Große-Dateien-Finder.
-- `tools/02_pdf2cmyk/` – Lokale RGB→CMYK-Konvertierung per Ghostscript (`gswin64c.exe`), ICC-Profilauswahl (`Profiles/*.icc`) und wählbarem Zielordner.
+- `tools/02_pdf2cmyk/` – Lokale RGB→CMYK-Konvertierung per Ghostscript (`gswin64c.exe`), ICC-Profilauswahl (`Profiles/*.icc`), Komprimierung/DPI-Presets und wählbarem Zielordner.
+- `tools/03_sammeldruck/` – ★ print24 Sammel-PDF-Generator (z. B. exakt 1000 Seiten) per `qpdf` mit frei wählbarer Anzahl pro Motiv, Gleichverteilung und automatischer Gegenprüfung (Seitenzahl, Format-Konsistenz, 1-GB-Grenze).
 
 ## Benutzerkonten (derselbe PC)
 In `tools/01_datengrab/run.ps1` sind Produktiv- und Testpfade über `$env:USERNAME` getrennt:
