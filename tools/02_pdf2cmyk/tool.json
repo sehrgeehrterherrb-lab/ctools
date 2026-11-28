@@ -1,7 +1,7 @@
 {
   "id": "pdf2cmyk",
   "title": "PDF2CMYK",
-  "description": "Konvertiert RGB-PDFs per Ghostscript und ECI-ICC-Profil verlustarm nach CMYK für den professionellen Druck.",
+  "description": "Konvertiert RGB-PDFs per Ghostscript und ECI-ICC-Profil nach CMYK – mit wählbarer Komprimierung, Auflösung (DPI) und Zielordner.",
   "script": "run.ps1",
   "onActivateAction": "ListPdfs",
   "ribbon": [
@@ -24,21 +24,51 @@
       ]
     },
     {
-      "group": "CMYK-Konvertierung",
+      "group": "Qualität & Größe",
+      "controls": [
+        {
+          "type": "select",
+          "id": "compression",
+          "label": "Komprimierung:",
+          "width": 255,
+          "options": [
+            { "value": "lossless",    "label": "Verlustfrei (ZIP/Flate – beste Druckqualität)" },
+            { "value": "jpeg_high",   "label": "JPEG Hoch (Q95 – sehr gut, kleiner)" },
+            { "value": "jpeg_medium", "label": "JPEG Mittel (Q80 – Versand & Vorschau)" },
+            { "value": "jpeg_web",    "label": "JPEG Kompakt (Q65 – kleinste Datei)" }
+          ]
+        },
+        {
+          "type": "select",
+          "id": "dpiMode",
+          "label": "DPI:",
+          "width": 205,
+          "options": [
+            { "value": "keep", "label": "Original behalten" },
+            { "value": "300",  "label": "300 dpi (Druckerei / print24)" },
+            { "value": "150",  "label": "150 dpi (Bürodruck / Proof)" },
+            { "value": "96",   "label": "96 dpi (Bildschirm / Web)" },
+            { "value": "72",   "label": "72 dpi (Kompakt / Web)" }
+          ]
+        }
+      ]
+    },
+    {
+      "group": "CMYK-Ausgabe",
       "controls": [
         {
           "type": "select",
           "id": "profile",
           "label": "ICC-Profil:",
           "optionsFrom": "files:Profiles/*.icc",
-          "width": 215
+          "width": 210
         },
         {
           "type": "folder",
           "id": "outputDir",
           "label": "Zielordner:",
           "default": "{workingDir}",
-          "width": 200
+          "width": 195
         },
         {
           "type": "button",

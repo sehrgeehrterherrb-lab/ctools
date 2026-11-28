@@ -57,7 +57,9 @@ function Invoke-GhostscriptConversion {
         [string]$Ghostscript,
         [string]$Source,
         [string]$OutputICC,
-        [string]$OutputDirectory = ''
+        [string]$OutputDirectory = '',
+        [string]$Compression = 'lossless',
+        [string]$DpiMode = 'keep'
     )
 
     $directory = if (-not [string]::IsNullOrWhiteSpace($OutputDirectory)) {
@@ -81,7 +83,8 @@ function Invoke-GhostscriptConversion {
     }
 
     $readAllowList = $Source + ';' + $OutputICC
-    $gsArgs = @(
+    $gsArgs = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($a in @(
         '-dSAFER',
         ('--permit-file-read=' + $readAllowList),
         ('--permit-file-write=' + $output),
@@ -93,15 +96,56 @@ function Invoke-GhostscriptConversion {
         '-sColorConversionStrategy=CMYK',
         ('-sOutputICCProfile=' + $OutputICC),
         '-dRenderIntent=1',
-        '-dBlackPtComp=1',
-        '-dAutoFilterColorImages=false',
-        '-dColorImageFilter=/FlateEncode',
-        '-dAutoFilterGrayImages=false',
-        '-dGrayImageFilter=/FlateEncode',
-        '-dPassThroughJPEGImages=true',
-        ('-sOutputFile=' + $output),
-        $Source
-    )
+        '-dBlackPtComp=1'
+    )) { [void]$gsArgs.Add($a) }
+
+    # Auflösung / Downsampling
+    $downsampleActive = $false
+    $targetDpi = 0
+    if ($DpiMode -ne 'keep' -and [int]::TryParse($DpiMode, [ref]$targetDpi) -and $targetDpi -ge 36) {
+        $downsampleActive = $true
+        foreach ($a in @(
+            '-dDownsampleColorImages=true',
+            '-dColorImageDownsampleType=/Bicubic',
+            ('-dColorImageResolution=' + $targetDpi),
+            '-dColorImageDownsampleThreshold=1.0',
+            '-dDownsampleGrayImages=true',
+            '-dGrayImageDownsampleType=/Bicubic',
+            ('-dGrayImageResolution=' + $targetDpi),
+            '-dGrayImageDownsampleThreshold=1.0',
+            '-dDownsampleMonoImages=true',
+            '-dMonoImageDownsampleType=/Subsample',
+            ('-dMonoImageResolution=' + ($targetDpi * 2)),
+            '-dMonoImageDownsampleThreshold=1.0'
+        )) { [void]$gsArgs.Add($a) }
+    } else {
+        foreach ($a in @(
+            '-dDownsampleColorImages=false',
+            '-dDownsampleGrayImages=false',
+            '-dDownsampleMonoImages=false'
+        )) { [void]$gsArgs.Add($a) }
+    }
+
+    # Komprimierungsprofil
+    switch ($Compression) {
+        'jpeg_high' {
+            foreach ($a in @('-dAutoFilterColorImages=false', '-dColorImageFilter=/DCTEncode', '-dAutoFilterGrayImages=false', '-dGrayImageFilter=/DCTEncode', '-dJPEGQ=95', '-dPassThroughJPEGImages=false')) { [void]$gsArgs.Add($a) }
+        }
+        'jpeg_medium' {
+            foreach ($a in @('-dAutoFilterColorImages=false', '-dColorImageFilter=/DCTEncode', '-dAutoFilterGrayImages=false', '-dGrayImageFilter=/DCTEncode', '-dJPEGQ=80', '-dPassThroughJPEGImages=false')) { [void]$gsArgs.Add($a) }
+        }
+        'jpeg_web' {
+            foreach ($a in @('-dAutoFilterColorImages=false', '-dColorImageFilter=/DCTEncode', '-dAutoFilterGrayImages=false', '-dGrayImageFilter=/DCTEncode', '-dJPEGQ=65', '-dPassThroughJPEGImages=false')) { [void]$gsArgs.Add($a) }
+        }
+        default {
+            # Verlustfrei (ZIP/Flate); JPEG-Passthrough nur, wenn kein DPI-Downsampling aktiv ist
+            $passThrough = if ($downsampleActive) { 'false' } else { 'true' }
+            foreach ($a in @('-dAutoFilterColorImages=false', '-dColorImageFilter=/FlateEncode', '-dAutoFilterGrayImages=false', '-dGrayImageFilter=/FlateEncode', ('-dPassThroughJPEGImages=' + $passThrough))) { [void]$gsArgs.Add($a) }
+        }
+    }
+
+    [void]$gsArgs.Add('-sOutputFile=' + $output)
+    [void]$gsArgs.Add($Source)
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $Ghostscript
@@ -236,17 +280,22 @@ try {
             if (-not [System.IO.Directory]::Exists($outputDir)) {
                 [void][System.IO.Directory]::CreateDirectory($outputDir)
             }
+            $compression = if ($ctx.params -and $ctx.params.PSObject.Properties['compression'] -and $ctx.params.compression) { [string]$ctx.params.compression } else { 'lossless' }
+            $dpiMode = if ($ctx.params -and $ctx.params.PSObject.Properties['dpiMode'] -and $ctx.params.dpiMode) { [string]$ctx.params.dpiMode } else { 'keep' }
+            $dpiLabel = if ($dpiMode -eq 'keep') { 'Original-DPI' } else { "$dpiMode dpi" }
 
-            Send-Log "Starte CMYK-Konvertierung für $($files.Count) Datei(en) mit Profil '$profileName' nach '$outputDir'…" 'info'
+            Send-Log "Starte CMYK-Konvertierung für $($files.Count) Datei(en) | Profil: '$profileName' | Komprimierung: $compression | Auflösung: $dpiLabel | Ziel: '$outputDir'" 'info'
             $ok = 0; $err = 0; $idx = 0
             foreach ($f in $files) {
                 $idx++
                 $pct = [int][Math]::Round((($idx - 1) * 100.0) / $files.Count)
                 Send-Progress $pct "Konvertiere ($idx/$($files.Count)): $(Split-Path $f -Leaf)"
                 try {
-                    $out = Invoke-GhostscriptConversion -Ghostscript $gs -Source $f -OutputICC $profilePath -OutputDirectory $outputDir
+                    $srcSize = (Get-Item -LiteralPath $f).Length
+                    $out = Invoke-GhostscriptConversion -Ghostscript $gs -Source $f -OutputICC $profilePath -OutputDirectory $outputDir -Compression $compression -DpiMode $dpiMode
+                    $outSize = (Get-Item -LiteralPath $out).Length
                     $ok++
-                    Send-Log "Erstellt: $out" 'ok'
+                    Send-Log "Erstellt: $(Split-Path $out -Leaf) ($(Format-Bytes $srcSize) → $(Format-Bytes $outSize))" 'ok'
                 } catch {
                     $err++
                     Send-Log $_.Exception.Message 'error'
