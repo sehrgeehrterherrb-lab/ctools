@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import traceback
 
 import gi
@@ -261,6 +262,21 @@ def convert_pdf_to_cmyk(gs_exe, src_rgb_pdf, dst_cmyk_pdf, icc_path, render_inte
         raise RuntimeError(f"Ghostscript CMYK-PDF-Konvertierung fehlgeschlagen (Exit {proc.returncode}): {err_out}")
 
 
+def move_with_retry(src, dst, use_replace=False):
+    last_err = None
+    for attempt in range(6):
+        try:
+            if use_replace:
+                os.replace(src, dst)
+            else:
+                shutil.move(src, dst)
+            return
+        except PermissionError as ex:
+            last_err = ex
+            time.sleep(0.25)
+    raise last_err
+
+
 def run_modify_xcf(job):
     files = job.get('files', [])
     if isinstance(files, str):
@@ -347,17 +363,20 @@ def run_modify_xcf(job):
                 os.remove(tmp_path)
 
             ok_save = Gimp.file_save(Gimp.RunMode.NONINTERACTIVE, img, Gio.File.new_for_path(tmp_path), None)
+            # Bild vor dem Umbenennen schließen, damit Windows-Dateihandles garantiert frei sind
+            img.delete()
+            img = None
             if not ok_save or not verify_xcf_file(tmp_path):
                 raise RuntimeError("GIMP-Speicherung ergab keine gültige XCF-Datei – Original bleibt unberührt.")
 
             new_size = os.path.getsize(tmp_path)
             if keep_backup:
                 bak_path = unique_backup_path(src_path)
-                shutil.move(src_path, bak_path)
-                shutil.move(tmp_path, src_path)
+                move_with_retry(src_path, bak_path, use_replace=False)
+                move_with_retry(tmp_path, src_path, use_replace=False)
                 tmp_path = None
             else:
-                os.replace(tmp_path, src_path)
+                move_with_retry(tmp_path, src_path, use_replace=True)
                 tmp_path = None
 
             saved_bytes += (orig_size - new_size)

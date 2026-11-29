@@ -176,37 +176,49 @@ function Invoke-DeepInspectGzFile {
 }
 
 function Find-GimpConsole {
-    if ($env:GIMP3_CONSOLE -and (Test-Path -LiteralPath $env:GIMP3_CONSOLE)) {
+    if ($env:GIMP3_CONSOLE -and (Test-Path -LiteralPath $env:GIMP3_CONSOLE -ErrorAction SilentlyContinue)) {
         return $env:GIMP3_CONSOLE
     }
 
     $candidates = New-Object 'System.Collections.Generic.List[string]'
-    $roots = New-Object 'System.Collections.Generic.List[string]'
-    if ($env:LOCALAPPDATA) { [void]$roots.Add((Join-Path $env:LOCALAPPDATA 'Programs')) }
-    [void]$roots.Add('C:\Program Files')
-    [void]$roots.Add('C:\Program Files (x86)')
+    $primaryRoots = New-Object 'System.Collections.Generic.List[string]'
+    if ($env:LOCALAPPDATA) { [void]$primaryRoots.Add((Join-Path $env:LOCALAPPDATA 'Programs')) }
+    [void]$primaryRoots.Add('C:\Program Files')
+    [void]$primaryRoots.Add('C:\Program Files (x86)')
 
-    if (Test-Path -LiteralPath 'C:\Users') {
-        Get-ChildItem -LiteralPath 'C:\Users' -Directory -ErrorAction SilentlyContinue | ForEach-Object {
-            $p = Join-Path $_.FullName 'AppData\Local\Programs'
-            if ((Test-Path -LiteralPath $p) -and (-not $roots.Contains($p))) {
-                [void]$roots.Add($p)
-            }
+    $collectFromRoots = {
+        param($rootList)
+        foreach ($r in $rootList) {
+            try {
+                if (-not (Test-Path -LiteralPath $r -ErrorAction SilentlyContinue)) { continue }
+                Get-ChildItem -LiteralPath $r -Directory -Filter 'GIMP*' -ErrorAction SilentlyContinue | ForEach-Object {
+                    $binDir = Join-Path $_.FullName 'bin'
+                    if (Test-Path -LiteralPath $binDir -ErrorAction SilentlyContinue) {
+                        Get-ChildItem -LiteralPath $binDir -File -Filter 'gimp-console*.exe' -ErrorAction SilentlyContinue | ForEach-Object {
+                            if (-not $candidates.Contains($_.FullName)) {
+                                [void]$candidates.Add($_.FullName)
+                            }
+                        }
+                    }
+                }
+            } catch {}
         }
     }
 
-    foreach ($r in $roots) {
-        if (-not (Test-Path -LiteralPath $r)) { continue }
-        Get-ChildItem -LiteralPath $r -Directory -Filter 'GIMP*' -ErrorAction SilentlyContinue | ForEach-Object {
-            $binDir = Join-Path $_.FullName 'bin'
-            if (Test-Path -LiteralPath $binDir) {
-                Get-ChildItem -LiteralPath $binDir -File -Filter 'gimp-console*.exe' -ErrorAction SilentlyContinue | ForEach-Object {
-                    if (-not $candidates.Contains($_.FullName)) {
-                        [void]$candidates.Add($_.FullName)
-                    }
+    & $collectFromRoots $primaryRoots
+
+    # Fallback: andere Benutzerprofile nur prüfen, wenn im eigenen Profil / Program Files nichts gefunden wurde
+    if ($candidates.Count -eq 0 -and (Test-Path -LiteralPath 'C:\Users' -ErrorAction SilentlyContinue)) {
+        $otherRoots = New-Object 'System.Collections.Generic.List[string]'
+        Get-ChildItem -LiteralPath 'C:\Users' -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            try {
+                $p = Join-Path $_.FullName 'AppData\Local\Programs'
+                if ((Test-Path -LiteralPath $p -ErrorAction SilentlyContinue) -and (-not $primaryRoots.Contains($p))) {
+                    [void]$otherRoots.Add($p)
                 }
-            }
+            } catch {}
         }
+        & $collectFromRoots $otherRoots
     }
 
     $cmd = Get-Command 'gimp-console-3*.exe', 'gimp-console.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
