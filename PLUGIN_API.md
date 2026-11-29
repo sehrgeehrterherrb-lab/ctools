@@ -82,6 +82,15 @@ tools/03_mein_tool/
 
 `onActivateAction` (optional): Wird automatisch ausgeführt, wenn der Benutzer auf den Reiter wechselt oder das Arbeitsverzeichnis ändert.
 
+`settings` (optional): Array von dauerhaften Modul-Einstellungen, die automatisch als eigener Reiter im Einstellungsdialog (`⚙`) erscheinen und bei jedem Aufruf im `ContextFile` unter `settings` übergeben werden:
+
+```json
+"settings": [
+  { "id": "maxDepth", "type": "number", "label": "Max. Suchtiefe:", "default": 5, "hint": "Optionaler Hilfetext" },
+  { "id": "autoBackup", "type": "checkbox", "label": "Automatisches Backup", "default": true }
+]
+```
+
 ---
 
 ## 3. Eingabe: Host -> Modul (`-ContextFile`)

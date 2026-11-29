@@ -279,6 +279,7 @@ function Load-ToolManifests {
                 ScriptPath       = Join-Path $dir.FullName $scriptName
                 OnActivateAction = if ($json.PSObject.Properties['onActivateAction']) { [string]$json.onActivateAction } else { '' }
                 Ribbon           = @($json.ribbon)
+                Settings         = if ($json.PSObject.Properties['settings'] -and $json.settings) { @($json.settings) } else { @() }
             })
         } catch {
             # Fehlerhaftes Modul überspringen, später im Log anzeigen
@@ -380,6 +381,8 @@ $script:UpdateRunner = $null
                             Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569" ToolTip="Verknüpfung im Windows Senden-an-Menü anlegen"/>
                     <Button x:Name="BtnUpdate" Content="Update prüfen" Style="{StaticResource HeaderBtn}"
                             Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569" ToolTip="Prüft Git auf neue Versionen"/>
+                    <Button x:Name="BtnSettings" Content="⚙" Width="32" FontSize="14" Style="{StaticResource HeaderBtn}"
+                            Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569" ToolTip="Einstellungen (Allgemein &amp; Module)"/>
                 </StackPanel>
 
                 <Grid VerticalAlignment="Center">
@@ -425,13 +428,14 @@ $script:UpdateRunner = $null
             <TextBlock x:Name="TxtToolHint" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="#64748B" FontSize="12"/>
         </DockPanel>
 
-        <!-- Zeile 3: Ordnerbaum (links) + Zentrale Tabelle (Mitte) + Infobereich mit Kacheln (rechts) -->
+        <!-- Zeile 3: Ordnerbaum (links) + Zentrale Tabelle (Mitte) + Infobereich mit Kacheln (rechts, scrollbar & ziehbar) -->
         <Grid Grid.Row="3" Margin="12,4,12,6">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="TreeCol" Width="245" MinWidth="150"/>
                 <ColumnDefinition x:Name="SplitterCol" Width="6"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*" MinWidth="260"/>
+                <ColumnDefinition x:Name="StatsSplitterCol" Width="0"/>
+                <ColumnDefinition x:Name="StatsCol" Width="0" MinWidth="0"/>
             </Grid.ColumnDefinitions>
 
             <!-- Linke Spalte: Ordnerbaum -->
@@ -460,54 +464,58 @@ $script:UpdateRunner = $null
                           FontSize="12.5" RowHeight="28" ColumnHeaderHeight="30"/>
             </Border>
 
-            <!-- Rechte Spalte: Vorschau (bei PDF/Bild) + Infobereich mit Kacheln -->
-            <Border x:Name="StatsSidebar" Grid.Column="3" Width="260" Margin="10,0,0,0" Visibility="Collapsed"
-                    Background="#F8FAFC" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5" Padding="8">
-                <DockPanel>
-                    <Border x:Name="DetailCard" DockPanel.Dock="Top" Visibility="Collapsed" Margin="0,0,0,10"
-                            Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Padding="10,8">
-                        <StackPanel>
-                            <TextBlock x:Name="TxtDetailTitle" Text="" FontSize="12.5" FontWeight="SemiBold" Foreground="#0F172A"
-                                       TextTrimming="CharacterEllipsis" Margin="0,0,0,6"/>
-                            <StackPanel x:Name="DetailItemsPanel" Orientation="Vertical"/>
-                            <WrapPanel x:Name="DetailActionsPanel" Orientation="Horizontal" Margin="0,6,0,0"/>
-                        </StackPanel>
-                    </Border>
-                    <Border x:Name="SelectedFolderCard" DockPanel.Dock="Top" Visibility="Collapsed" Margin="0,0,0,10"
-                            Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Padding="10,8">
-                        <StackPanel>
-                            <TextBlock Text="Ausgewählter Ordner" FontSize="11" Foreground="#64748B"/>
-                            <TextBlock x:Name="TxtSelectedFolderName" Text="" FontSize="13" FontWeight="SemiBold" Foreground="#0F172A"
-                                       TextTrimming="CharacterEllipsis" Margin="0,2,0,6"/>
-                            <Button x:Name="BtnOpenSelectedFolder" Content="Im Explorer öffnen" Style="{StaticResource RibbonBtnBase}"
-                                    Background="#EFF6FF" Foreground="#1D4ED8" BorderBrush="#93C5FD" Margin="0"/>
-                        </StackPanel>
-                    </Border>
-                    <Border x:Name="PreviewCard" DockPanel.Dock="Top" Visibility="Collapsed" Margin="0,0,0,10"
-                            Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Padding="8">
-                        <StackPanel>
-                            <DockPanel Margin="0,0,0,5">
-                                <TextBlock DockPanel.Dock="Left" Text="Vorschau" FontSize="11.5" FontWeight="SemiBold" Foreground="#475569" VerticalAlignment="Center"/>
-                                <Button x:Name="BtnOpenPreviewFile" DockPanel.Dock="Right" Content="Öffnen" Padding="6,1" MinHeight="20" Height="20"
-                                        FontSize="10.5" Style="{StaticResource HeaderBtn}" Margin="0"/>
-                            </DockPanel>
-                            <Border x:Name="PreviewImageBox" Background="#CBD5E1" CornerRadius="4" Height="215" Padding="4" HorizontalAlignment="Stretch">
-                                <Grid>
-                                    <Image x:Name="ImgPreview" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
-                                    <TextBlock x:Name="TxtPreviewReason" Text="" Visibility="Collapsed" FontSize="11.5" Foreground="#334155"
-                                               TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="8"/>
-                                </Grid>
-                            </Border>
-                            <TextBlock x:Name="TxtPreviewCaption" Text="" FontSize="11" Foreground="#64748B" Margin="0,5,0,0"
-                                       TextTrimming="CharacterEllipsis" HorizontalAlignment="Center"/>
-                        </StackPanel>
-                    </Border>
-                    <TextBlock DockPanel.Dock="Top" Text="Informationen" FontSize="12" FontWeight="SemiBold"
-                               Foreground="#475569" Margin="2,0,0,8"/>
-                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <!-- Verschiebbare Trennlinie vor dem rechten Infobereich -->
+            <GridSplitter x:Name="StatsSplitter" Grid.Column="3" Width="6" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                          Background="Transparent" Cursor="SizeWE" Visibility="Collapsed"/>
+
+            <!-- Rechte Spalte: Komplett scrollbarer Infobereich (Diagnose, Ordner-Aktion, Vorschau & Kacheln) -->
+            <Border x:Name="StatsSidebar" Grid.Column="4" Visibility="Collapsed"
+                    Background="#F8FAFC" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5" Padding="6">
+                <ScrollViewer x:Name="StatsScrollViewer" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,2,0">
+                    <StackPanel Orientation="Vertical">
+                        <Border x:Name="DetailCard" Visibility="Collapsed" Margin="0,0,0,10"
+                                Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Padding="10,8">
+                            <StackPanel>
+                                <TextBlock x:Name="TxtDetailTitle" Text="" FontSize="12.5" FontWeight="SemiBold" Foreground="#0F172A"
+                                           TextTrimming="CharacterEllipsis" Margin="0,0,0,6"/>
+                                <StackPanel x:Name="DetailItemsPanel" Orientation="Vertical"/>
+                                <WrapPanel x:Name="DetailActionsPanel" Orientation="Horizontal" Margin="0,6,0,0"/>
+                            </StackPanel>
+                        </Border>
+                        <Border x:Name="SelectedFolderCard" Visibility="Collapsed" Margin="0,0,0,10"
+                                Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Padding="10,8">
+                            <StackPanel>
+                                <TextBlock Text="Ausgewählter Ordner" FontSize="11" Foreground="#64748B"/>
+                                <TextBlock x:Name="TxtSelectedFolderName" Text="" FontSize="13" FontWeight="SemiBold" Foreground="#0F172A"
+                                           TextTrimming="CharacterEllipsis" Margin="0,2,0,6"/>
+                                <Button x:Name="BtnOpenSelectedFolder" Content="Im Explorer öffnen" Style="{StaticResource RibbonBtnBase}"
+                                        Background="#EFF6FF" Foreground="#1D4ED8" BorderBrush="#93C5FD" Margin="0"/>
+                            </StackPanel>
+                        </Border>
+                        <Border x:Name="PreviewCard" Visibility="Collapsed" Margin="0,0,0,10"
+                                Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Padding="8">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,5">
+                                    <TextBlock DockPanel.Dock="Left" Text="Vorschau" FontSize="11.5" FontWeight="SemiBold" Foreground="#475569" VerticalAlignment="Center"/>
+                                    <Button x:Name="BtnOpenPreviewFile" DockPanel.Dock="Right" Content="Öffnen" Padding="6,1" MinHeight="20" Height="20"
+                                            FontSize="10.5" Style="{StaticResource HeaderBtn}" Margin="0"/>
+                                </DockPanel>
+                                <Border x:Name="PreviewImageBox" Background="#CBD5E1" CornerRadius="4" Height="215" Padding="4" HorizontalAlignment="Stretch">
+                                    <Grid>
+                                        <Image x:Name="ImgPreview" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                        <TextBlock x:Name="TxtPreviewReason" Text="" Visibility="Collapsed" FontSize="11.5" Foreground="#334155"
+                                                   TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="8"/>
+                                    </Grid>
+                                </Border>
+                                <TextBlock x:Name="TxtPreviewCaption" Text="" FontSize="11" Foreground="#64748B" Margin="0,5,0,0"
+                                           TextTrimming="CharacterEllipsis" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
+                        <TextBlock Text="Informationen" FontSize="12" FontWeight="SemiBold"
+                                   Foreground="#475569" Margin="2,0,0,8"/>
                         <StackPanel x:Name="StatsPanel" Orientation="Vertical"/>
-                    </ScrollViewer>
-                </DockPanel>
+                    </StackPanel>
+                </ScrollViewer>
             </Border>
         </Grid>
 
@@ -558,6 +566,7 @@ $btnToggleTree         = $window.FindName('BtnToggleTree')
 $btnToggleLog          = $window.FindName('BtnToggleLog')
 $btnSendTo             = $window.FindName('BtnSendTo')
 $btnUpdate             = $window.FindName('BtnUpdate')
+$btnSettings           = $window.FindName('BtnSettings')
 $ribbonTabs            = $window.FindName('RibbonTabs')
 $treeCol               = $window.FindName('TreeCol')
 $splitterCol           = $window.FindName('SplitterCol')
@@ -565,7 +574,11 @@ $treeSidebar           = $window.FindName('TreeSidebar')
 $treeSplitter          = $window.FindName('TreeSplitter')
 $btnRefreshTree        = $window.FindName('BtnRefreshTree')
 $folderTree            = $window.FindName('FolderTree')
+$statsSplitterCol      = $window.FindName('StatsSplitterCol')
+$statsCol              = $window.FindName('StatsCol')
+$statsSplitter         = $window.FindName('StatsSplitter')
 $statsSidebar          = $window.FindName('StatsSidebar')
+$statsScrollViewer     = $window.FindName('StatsScrollViewer')
 $detailCard            = $window.FindName('DetailCard')
 $txtDetailTitle        = $window.FindName('TxtDetailTitle')
 $detailItemsPanel      = $window.FindName('DetailItemsPanel')
@@ -672,12 +685,377 @@ $script:LastTableEvent = $null
 $script:NavHistory = New-Object 'System.Collections.Generic.List[object]'
 $script:SelectedFolderPath = ''
 
+$script:LastStatsWidth = 285.0
+
+function Set-StatsSidebarVisible {
+    param([bool]$Visible)
+    if ($Visible) {
+        if ($statsSidebar.Visibility -ne 'Visible') {
+            $w = if ($script:LastStatsWidth -ge 180) { $script:LastStatsWidth } else { 285.0 }
+            $statsSidebar.Visibility = 'Visible'
+            $statsSplitter.Visibility = 'Visible'
+            $statsSplitterCol.Width = New-Object System.Windows.GridLength(6)
+            $statsCol.MinWidth = 180
+            $statsCol.Width = New-Object System.Windows.GridLength($w)
+        }
+    } else {
+        if ($statsSidebar.Visibility -eq 'Visible' -and $statsCol.ActualWidth -ge 180) {
+            $script:LastStatsWidth = $statsCol.ActualWidth
+        }
+        $statsSidebar.Visibility = 'Collapsed'
+        $statsSplitter.Visibility = 'Collapsed'
+        $statsSplitterCol.Width = New-Object System.Windows.GridLength(0)
+        $statsCol.MinWidth = 0
+        $statsCol.Width = New-Object System.Windows.GridLength(0)
+    }
+}
+
+# --- Zentrale & modulare Einstellungen (%LOCALAPPDATA%\ctools\settings.json) ---
+$script:SettingsPath = Join-Path (Join-Path $env:LOCALAPPDATA 'ctools') 'settings.json'
+
+function Get-DefaultGeneralSettings {
+    return [ordered]@{
+        previewEnabled    = $true
+        useGimpThumbCache = $true
+        maxXcfPreviewMB   = 60
+        maxPdfPreviewMB   = 150
+        magickMemoryMB    = 256
+        previewTimeoutSec = 3.5
+    }
+}
+
+function Load-AppSettings {
+    $gen = Get-DefaultGeneralSettings
+    $mods = @{}
+    if ([System.IO.File]::Exists($script:SettingsPath)) {
+        try {
+            $raw = [System.IO.File]::ReadAllText($script:SettingsPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+            if ($raw.PSObject.Properties['general'] -and $raw.general) {
+                foreach ($k in @($gen.Keys)) {
+                    if ($raw.general.PSObject.Properties[$k] -and $null -ne $raw.general.$k) {
+                        $gen[$k] = $raw.general.$k
+                    }
+                }
+            }
+            if ($raw.PSObject.Properties['modules'] -and $raw.modules) {
+                foreach ($mp in $raw.modules.PSObject.Properties) {
+                    $mHash = @{}
+                    if ($null -ne $mp.Value) {
+                        foreach ($sp in $mp.Value.PSObject.Properties) { $mHash[$sp.Name] = $sp.Value }
+                    }
+                    $mods[$mp.Name] = $mHash
+                }
+            }
+        } catch {}
+    }
+    return [pscustomobject]@{ general = $gen; modules = $mods }
+}
+
+function Save-AppSettings {
+    param($SettingsObj)
+    try {
+        $dir = [System.IO.Path]::GetDirectoryName($script:SettingsPath)
+        if (-not [System.IO.Directory]::Exists($dir)) { [void][System.IO.Directory]::CreateDirectory($dir) }
+        $out = [ordered]@{ general = $SettingsObj.general; modules = $SettingsObj.modules }
+        [System.IO.File]::WriteAllText($script:SettingsPath, ($out | ConvertTo-Json -Depth 8), [System.Text.UTF8Encoding]::new($false))
+    } catch {}
+}
+
+function Get-EffectiveModuleSettings {
+    param($Tool)
+    $res = @{}
+    if ($null -eq $Tool) { return $res }
+    foreach ($def in @($Tool.Settings)) {
+        $id = [string]$def.id
+        if (-not $id) { continue }
+        $res[$id] = if ($def.PSObject.Properties['default']) { $def.default } else { '' }
+    }
+    if ($script:AppSettings.modules.ContainsKey($Tool.Id)) {
+        foreach ($kv in $script:AppSettings.modules[$Tool.Id].GetEnumerator()) {
+            $res[$kv.Key] = $kv.Value
+        }
+    }
+    return $res
+}
+
+$script:AppSettings = Load-AppSettings
+
+function Show-SettingsDialog {
+    $bc = New-Object System.Windows.Media.BrushConverter
+    $dlg = New-Object System.Windows.Window
+    $dlg.Title = 'ctools – Einstellungen'
+    $dlg.Width = 540
+    $dlg.Height = 460
+    $dlg.MinWidth = 460
+    $dlg.MinHeight = 360
+    $dlg.WindowStartupLocation = 'CenterOwner'
+    $dlg.Owner = $window
+    $dlg.Background = $bc.ConvertFromString('#F4F6F9')
+    $dlg.FontFamily = New-Object System.Windows.Media.FontFamily('Segoe UI')
+
+    $root = New-Object System.Windows.Controls.DockPanel
+    $root.Margin = New-Object System.Windows.Thickness(12)
+
+    $btnBar = New-Object System.Windows.Controls.DockPanel
+    $btnBar.Margin = New-Object System.Windows.Thickness(0, 10, 0, 0)
+    [System.Windows.Controls.DockPanel]::SetDock($btnBar, 'Bottom')
+
+    $btnReset = New-Object System.Windows.Controls.Button
+    $btnReset.Content = 'Standardwerte'
+    $btnReset.Style = $window.FindResource('HeaderBtn')
+    [System.Windows.Controls.DockPanel]::SetDock($btnReset, 'Left')
+    [void]$btnBar.Children.Add($btnReset)
+
+    $rightBtns = New-Object System.Windows.Controls.StackPanel
+    $rightBtns.Orientation = 'Horizontal'
+    $rightBtns.HorizontalAlignment = 'Right'
+
+    $btnOk = New-Object System.Windows.Controls.Button
+    $btnOk.Content = 'Speichern'
+    $btnOk.Style = $window.FindResource('RibbonBtnBase')
+    $btnOk.Background = $bc.ConvertFromString('#2563EB')
+    $btnOk.Foreground = $bc.ConvertFromString('#FFFFFF')
+    $btnOk.BorderBrush = $bc.ConvertFromString('#1D4ED8')
+    $btnOk.Width = 100
+    [void]$rightBtns.Children.Add($btnOk)
+
+    $btnCancelDlg = New-Object System.Windows.Controls.Button
+    $btnCancelDlg.Content = 'Abbrechen'
+    $btnCancelDlg.Style = $window.FindResource('RibbonBtnBase')
+    $btnCancelDlg.Width = 95
+    [void]$rightBtns.Children.Add($btnCancelDlg)
+
+    [void]$btnBar.Children.Add($rightBtns)
+    [void]$root.Children.Add($btnBar)
+
+    $tabs = New-Object System.Windows.Controls.TabControl
+    $tabs.Background = $bc.ConvertFromString('#FFFFFF')
+
+    # Hilfsfunktion zum Bauen eines Einstellungs-Feldes
+    $addFieldRow = {
+        param([System.Windows.Controls.StackPanel]$Panel, [hashtable]$Def, $CurrentVal)
+        $row = New-Object System.Windows.Controls.Border
+        $row.BorderBrush = $bc.ConvertFromString('#E2E8F0')
+        $row.BorderThickness = New-Object System.Windows.Thickness(0, 0, 0, 1)
+        $row.Padding = New-Object System.Windows.Thickness(4, 7, 4, 7)
+
+        $outer = New-Object System.Windows.Controls.StackPanel
+        $line = New-Object System.Windows.Controls.DockPanel
+        $ctrl = $null
+
+        switch ($Def.type) {
+            'checkbox' {
+                $chk = New-Object System.Windows.Controls.CheckBox
+                $chk.Content = [string]$Def.label
+                $chk.IsChecked = ([bool]$CurrentVal)
+                $chk.FontSize = 12.5
+                $chk.FontWeight = 'SemiBold'
+                $chk.Foreground = $bc.ConvertFromString('#1E293B')
+                [void]$line.Children.Add($chk)
+                $ctrl = $chk
+            }
+            'folder' {
+                $lbl = New-Object System.Windows.Controls.TextBlock
+                $lbl.Text = [string]$Def.label
+                $lbl.Width = 220
+                $lbl.VerticalAlignment = 'Center'
+                $lbl.FontSize = 12.5
+                [System.Windows.Controls.DockPanel]::SetDock($lbl, 'Left')
+                [void]$line.Children.Add($lbl)
+
+                $pick = New-Object System.Windows.Controls.Button
+                $pick.Content = '…'
+                $pick.Width = 28
+                $pick.Height = 26
+                $pick.Margin = New-Object System.Windows.Thickness(4, 0, 0, 0)
+                [System.Windows.Controls.DockPanel]::SetDock($pick, 'Right')
+                [void]$line.Children.Add($pick)
+
+                $tb = New-Object System.Windows.Controls.TextBox
+                $tb.Text = [string]$CurrentVal
+                $tb.Height = 26
+                $tb.VerticalContentAlignment = 'Center'
+                $tb.Padding = New-Object System.Windows.Thickness(5, 0, 5, 0)
+                $tb.Tag = 'folder'
+                [void]$line.Children.Add($tb)
+                $pick.Tag = $tb
+                $pick.add_Click({
+                    param($s, $e)
+                    $fd = New-Object System.Windows.Forms.FolderBrowserDialog
+                    if ([System.IO.Directory]::Exists($s.Tag.Text.Trim())) { $fd.SelectedPath = $s.Tag.Text.Trim() }
+                    if ($fd.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $s.Tag.Text = $fd.SelectedPath }
+                })
+                $ctrl = $tb
+            }
+            'select' {
+                $lbl = New-Object System.Windows.Controls.TextBlock
+                $lbl.Text = [string]$Def.label
+                $lbl.Width = 220
+                $lbl.VerticalAlignment = 'Center'
+                $lbl.FontSize = 12.5
+                [System.Windows.Controls.DockPanel]::SetDock($lbl, 'Left')
+                [void]$line.Children.Add($lbl)
+
+                $cb = New-Object System.Windows.Controls.ComboBox
+                $cb.Height = 26
+                $cb.DisplayMemberPath = 'Label'
+                $selIdx = 0; $idx = 0
+                foreach ($opt in @($Def.options)) {
+                    [void]$cb.Items.Add([pscustomobject]@{ Value = [string]$opt.value; Label = [string]$opt.label })
+                    if ([string]$opt.value -eq [string]$CurrentVal) { $selIdx = $idx }
+                    $idx++
+                }
+                if ($cb.Items.Count -gt 0) { $cb.SelectedIndex = $selIdx }
+                [void]$line.Children.Add($cb)
+                $ctrl = $cb
+            }
+            default {
+                $lbl = New-Object System.Windows.Controls.TextBlock
+                $lbl.Text = [string]$Def.label
+                $lbl.Width = 250
+                $lbl.VerticalAlignment = 'Center'
+                $lbl.FontSize = 12.5
+                [System.Windows.Controls.DockPanel]::SetDock($lbl, 'Left')
+                [void]$line.Children.Add($lbl)
+
+                $tb = New-Object System.Windows.Controls.TextBox
+                $tb.Text = [string]$CurrentVal
+                $tb.Height = 26
+                $tb.VerticalContentAlignment = 'Center'
+                $tb.Padding = New-Object System.Windows.Thickness(5, 0, 5, 0)
+                $tb.Tag = [string]$Def.type
+                if ($Def.type -eq 'number') { $tb.Width = 90; $tb.HorizontalAlignment = 'Left' }
+                [void]$line.Children.Add($tb)
+                $ctrl = $tb
+            }
+        }
+        [void]$outer.Children.Add($line)
+
+        if ($Def.ContainsKey('hint') -and $Def.hint) {
+            $ht = New-Object System.Windows.Controls.TextBlock
+            $ht.Text = [string]$Def.hint
+            $ht.FontSize = 11
+            $ht.Foreground = $bc.ConvertFromString('#64748B')
+            $ht.TextWrapping = 'Wrap'
+            $ht.Margin = New-Object System.Windows.Thickness(0, 3, 0, 0)
+            [void]$outer.Children.Add($ht)
+        }
+        $row.Child = $outer
+        [void]$Panel.Children.Add($row)
+        return $ctrl
+    }
+
+    # --- Tab 1: Allgemein (Vorschau-Sicherheitslimits & Host-Optionen) ---
+    $genDefs = @(
+        @{ id = 'previewEnabled';    type = 'checkbox'; label = 'Live-Vorschau im rechten Infobereich aktivieren'; hint = 'Zeigt Vorschaubilder für markierte PDFs, XCFs und Bilder.' }
+        @{ id = 'useGimpThumbCache'; type = 'checkbox'; label = 'GIMP-Thumbnail-Cache bevorzugen (1 ms, 0 MB RAM)'; hint = 'Lädt bereits von GIMP erzeugte Vorschaubilder sofort – funktioniert selbst bei Multi-GB-XCFs.' }
+        @{ id = 'maxXcfPreviewMB';   type = 'number';   label = 'Max. XCF/PSD-Größe für ImageMagick (MB):'; hint = 'Dateien oberhalb dieser Grenze werden nicht von ImageMagick gerendert (Schutz vor RAM-Überlastung).' }
+        @{ id = 'maxPdfPreviewMB';   type = 'number';   label = 'Max. PDF-Größe für Ghostscript (MB):'; hint = 'Maximale PDF-Dateigröße für den Ghostscript-Vorschau-Fallback.' }
+        @{ id = 'magickMemoryMB';    type = 'number';   label = 'ImageMagick RAM-Limit (MiB):'; hint = 'Harte Speicherbegrenzung (-limit memory) für magick.exe.' }
+        @{ id = 'previewTimeoutSec'; type = 'number';   label = 'Vorschau-Timeout (Sekunden):'; hint = 'Bricht hängende Vorschau-Prozesse nach dieser Zeit automatisch per Kill ab.' }
+    )
+    $genTab = New-Object System.Windows.Controls.TabItem
+    $genTab.Header = 'Allgemein'
+    $genScroll = New-Object System.Windows.Controls.ScrollViewer
+    $genScroll.VerticalScrollBarVisibility = 'Auto'
+    $genPanel = New-Object System.Windows.Controls.StackPanel
+    $genPanel.Margin = New-Object System.Windows.Thickness(12, 8, 12, 8)
+    $genControls = @{}
+    foreach ($d in $genDefs) {
+        $genControls[$d.id] = & $addFieldRow $genPanel $d $script:AppSettings.general[$d.id]
+    }
+    $genScroll.Content = $genPanel
+    $genTab.Content = $genScroll
+    [void]$tabs.Items.Add($genTab)
+
+    # --- Tabs 2..N: Modul-spezifische Einstellungen aus tool.json ("settings": [...]) ---
+    $modControls = @{}
+    foreach ($t in $script:Tools) {
+        if ($t.Settings.Count -eq 0) { continue }
+        $mTab = New-Object System.Windows.Controls.TabItem
+        $mTab.Header = $t.Title
+        $mScroll = New-Object System.Windows.Controls.ScrollViewer
+        $mScroll.VerticalScrollBarVisibility = 'Auto'
+        $mPanel = New-Object System.Windows.Controls.StackPanel
+        $mPanel.Margin = New-Object System.Windows.Thickness(12, 8, 12, 8)
+        $eff = Get-EffectiveModuleSettings -Tool $t
+        $modControls[$t.Id] = @{}
+        foreach ($sd in $t.Settings) {
+            $htDef = @{
+                id    = [string]$sd.id
+                type  = if ($sd.PSObject.Properties['type']) { [string]$sd.type } else { 'text' }
+                label = if ($sd.PSObject.Properties['label']) { [string]$sd.label } else { [string]$sd.id }
+                hint  = if ($sd.PSObject.Properties['hint']) { [string]$sd.hint } else { '' }
+                options = if ($sd.PSObject.Properties['options']) { @($sd.options) } else { @() }
+            }
+            $modControls[$t.Id][$htDef.id] = & $addFieldRow $mPanel $htDef $eff[$htDef.id]
+        }
+        $mScroll.Content = $mPanel
+        $mTab.Content = $mScroll
+        [void]$tabs.Items.Add($mTab)
+    }
+
+    [void]$root.Children.Add($tabs)
+    $dlg.Content = $root
+
+    $readControlVal = {
+        param($Ctrl)
+        if ($Ctrl -is [System.Windows.Controls.CheckBox]) { return [bool]$Ctrl.IsChecked }
+        if ($Ctrl -is [System.Windows.Controls.ComboBox]) {
+            if ($null -ne $Ctrl.SelectedItem -and $Ctrl.SelectedItem.PSObject.Properties['Value']) { return [string]$Ctrl.SelectedItem.Value }
+            return ''
+        }
+        if ($Ctrl -is [System.Windows.Controls.TextBox]) {
+            if ($Ctrl.Tag -eq 'number') {
+                $v = 0.0
+                if ([double]::TryParse($Ctrl.Text.Replace(',', '.'), [System.Globalization.NumberStyles]::Any, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v)) { return $v }
+                return 0
+            }
+            return [string]$Ctrl.Text
+        }
+        return ''
+    }
+
+    $btnReset.add_Click({
+        $defs = Get-DefaultGeneralSettings
+        foreach ($k in $defs.Keys) {
+            $c = $genControls[$k]
+            if ($c -is [System.Windows.Controls.CheckBox]) { $c.IsChecked = [bool]$defs[$k] }
+            elseif ($c -is [System.Windows.Controls.TextBox]) { $c.Text = [string]$defs[$k] }
+        }
+    })
+
+    $btnCancelDlg.add_Click({ $dlg.DialogResult = $false; $dlg.Close() })
+    $btnOk.add_Click({
+        foreach ($k in $genControls.Keys) {
+            $script:AppSettings.general[$k] = & $readControlVal $genControls[$k]
+        }
+        foreach ($tid in $modControls.Keys) {
+            if (-not $script:AppSettings.modules.ContainsKey($tid)) { $script:AppSettings.modules[$tid] = @{} }
+            foreach ($sid in $modControls[$tid].Keys) {
+                $script:AppSettings.modules[$tid][$sid] = & $readControlVal $modControls[$tid][$sid]
+            }
+        }
+        Save-AppSettings -SettingsObj $script:AppSettings
+        $script:PreviewCache.Clear()
+        Write-AppLog 'Einstellungen gespeichert (Vorschau-Cache aktualisiert).' 'ok'
+        $dlg.DialogResult = $true
+        $dlg.Close()
+    })
+
+    if ($dlg.ShowDialog() -eq $true) {
+        Update-PreviewForSelectedRow
+    }
+}
+
 function Render-Stats {
     param([object[]]$Items)
     $script:LastStatsItems = @($Items)
     $statsPanel.Children.Clear()
     if ($null -eq $Items -or $Items.Count -eq 0) {
-        $statsSidebar.Visibility = 'Collapsed'
+        if ($detailCard.Visibility -ne 'Visible' -and $selectedFolderCard.Visibility -ne 'Visible' -and $previewCard.Visibility -ne 'Visible') {
+            Set-StatsSidebarVisible -Visible $false
+        }
         return
     }
     $bc = New-Object System.Windows.Media.BrushConverter
@@ -737,7 +1115,7 @@ function Render-Stats {
         $card.Child = $outer
         [void]$statsPanel.Children.Add($card)
     }
-    $statsSidebar.Visibility = 'Visible'
+    Set-StatsSidebarVisible -Visible $true
 }
 
 function Render-Table {
@@ -972,6 +1350,7 @@ function Invoke-ToolAction {
         workingDir    = $workingDir
         toolDir       = $Tool.ToolDir
         params        = (Get-ToolParamValues -Tool $Tool)
+        settings      = (Get-EffectiveModuleSettings -Tool $Tool)
         selectedItems = $selToSend
         allItems      = @(Get-AllTableItems)
     }
@@ -1473,7 +1852,7 @@ $ribbonTabs.add_SelectionChanged({
         $script:SelectedFolderPath = ''
         $previewCard.Visibility = 'Collapsed'
         $imgPreview.Source = $null
-        $statsSidebar.Visibility = 'Collapsed'
+        Set-StatsSidebarVisible -Visible $false
         $mainGrid.Columns.Clear()
         $mainGrid.ItemsSource = $null
         $selectionBar.Visibility = 'Collapsed'
@@ -1781,12 +2160,14 @@ function Save-UiState {
         if (-not [System.IO.Directory]::Exists($dir)) { [void][System.IO.Directory]::CreateDirectory($dir) }
         $treeVis = ($treeSidebar.Visibility -eq 'Visible')
         $treeW = if ($treeVis -and $treeCol.ActualWidth -ge 120) { [Math]::Round($treeCol.ActualWidth) } else { [Math]::Round($script:LastTreeWidth) }
+        $statsW = if ($statsSidebar.Visibility -eq 'Visible' -and $statsCol.ActualWidth -ge 180) { [Math]::Round($statsCol.ActualWidth) } else { [Math]::Round($script:LastStatsWidth) }
         $state = [ordered]@{
             width       = [Math]::Round($window.Width)
             height      = [Math]::Round($window.Height)
             maximized   = ($window.WindowState -eq [System.Windows.WindowState]::Maximized)
             treeVisible = $treeVis
             treeWidth   = $treeW
+            statsWidth  = $statsW
             logVisible  = ($logBorder.Visibility -eq 'Visible')
             activeTabId = if ($null -ne $script:ActiveTool) { [string]$script:ActiveTool.Id } else { '' }
             recentDirs  = @($script:RecentDirs.ToArray())
@@ -1989,6 +2370,9 @@ function Get-GimpCachedThumbnailBytes {
 
 function Get-FilePreviewImage {
     param([string]$FilePath)
+    if (-not [bool]$script:AppSettings.general['previewEnabled']) {
+        return [pscustomobject]@{ Image = $null; Reason = '' }
+    }
     if ([string]::IsNullOrWhiteSpace($FilePath) -or -not [System.IO.File]::Exists($FilePath)) {
         return [pscustomobject]@{ Image = $null; Reason = '' }
     }
@@ -2000,14 +2384,21 @@ function Get-FilePreviewImage {
         return [pscustomobject]@{ Image = $null; Reason = '' }
     }
 
+    $maxXcfMB     = [Math]::Max(1, [double]$script:AppSettings.general['maxXcfPreviewMB'])
+    $maxPdfMB     = [Math]::Max(1, [double]$script:AppSettings.general['maxPdfPreviewMB'])
+    $magickMemMB  = [Math]::Max(64, [int]$script:AppSettings.general['magickMemoryMB'])
+    $timeoutSec   = [Math]::Max(1.0, [double]$script:AppSettings.general['previewTimeoutSec'])
+    $timeoutMs    = [int][Math]::Round($timeoutSec * 1000)
+    $useGimpCache = [bool]$script:AppSettings.general['useGimpThumbCache']
+
     $fileBytes = [long]0
     try { $fileBytes = (Get-Item -LiteralPath $FilePath).Length } catch {}
 
     $pngBytes = $null
     $reason = ''
 
-    # Stufe 0 (1 ms, 0 MB RAM, auch für 3,5-GB-XCFs!): GIMP / FreeDesktop Thumbnail-Cache
-    if ($isXcfGz -or $ext -eq '.xcf') {
+    # Stufe 0 (1 ms, 0 MB RAM, auch für Multi-GB-XCFs!): GIMP / FreeDesktop Thumbnail-Cache
+    if ($useGimpCache -and ($isXcfGz -or $ext -eq '.xcf')) {
         $pngBytes = Get-GimpCachedThumbnailBytes -FilePath $FilePath
     }
 
@@ -2019,10 +2410,10 @@ function Get-FilePreviewImage {
         } catch {}
     }
 
-    # Stufe 2a: Ghostscript-Fallback für PDFs (max. 150 MB, Timeout + harter Kill)
+    # Stufe 2a: Ghostscript-Fallback für PDFs (konfigurierbares Limit + harter Kill)
     if ($null -eq $pngBytes -and $ext -eq '.pdf') {
-        if ($fileBytes -gt (150MB)) {
-            $reason = "PDF zu groß für Live-Vorschau ($([Math]::Round($fileBytes / 1MB, 0)) MB > 150 MB Limit)."
+        if ($fileBytes -gt ([long]($maxPdfMB * 1MB))) {
+            $reason = "PDF zu groß für Live-Vorschau ($([Math]::Round($fileBytes / 1MB, 0)) MB > $maxPdfMB MB Limit – änderbar unter ⚙)."
         } else {
             $gs = Get-HostGhostscriptExe
             if (-not $gs) {
@@ -2037,10 +2428,10 @@ function Get-FilePreviewImage {
                     $psi.UseShellExecute = $false
                     $psi.CreateNoWindow = $true
                     $p = [System.Diagnostics.Process]::Start($psi)
-                    if (-not $p.WaitForExit(4000)) {
+                    if (-not $p.WaitForExit($timeoutMs)) {
                         try { $p.Kill() } catch {}
                         try { $p.WaitForExit(1000) } catch {}
-                        $reason = 'PDF-Vorschau abgebrochen (Zeitüberschreitung > 4 s).'
+                        $reason = "PDF-Vorschau abgebrochen (Timeout > $timeoutSec s)."
                     } elseif ([System.IO.File]::Exists($tmpPng) -and (Get-Item -LiteralPath $tmpPng).Length -gt 0) {
                         $pngBytes = [System.IO.File]::ReadAllBytes($tmpPng)
                     } else {
@@ -2056,13 +2447,12 @@ function Get-FilePreviewImage {
         }
     }
 
-    # Stufe 2b: ImageMagick-Fallback für .xcf, .xcf.gz und .psd
-    # Fix: erst -background none -flatten (Transparenz erhalten, weiße Logos bleiben auf grauem Hintergrund sichtbar!)
+    # Stufe 2b: ImageMagick-Fallback für .xcf, .xcf.gz und .psd (Limits aus ⚙ Einstellungen)
     if ($null -eq $pngBytes -and ($isXcfGz -or $ext -in @('.xcf', '.psd'))) {
-        if ($fileBytes -gt (60MB)) {
+        if ($fileBytes -gt ([long]($maxXcfMB * 1MB))) {
             $sizeMb = [Math]::Round($fileBytes / 1MB, 1)
-            $reason = "Vorschau übersprungen: Datei zu groß ($sizeMb MB > 60 MB Limit) und kein GIMP-Thumbnail im Cache. (Einmal in GIMP speichern erzeugt einen schnellen Cache.)"
-            Write-AppLog "Vorschau übersprungen ($sizeMb MB > 60 MB): $(Split-Path $FilePath -Leaf)" 'info'
+            $reason = "Vorschau übersprungen: Datei zu groß ($sizeMb MB > $maxXcfMB MB Limit – änderbar unter ⚙) und kein GIMP-Cache vorhanden."
+            Write-AppLog "Vorschau übersprungen ($sizeMb MB > $maxXcfMB MB): $(Split-Path $FilePath -Leaf)" 'info'
         } else {
             $magick = Get-HostMagickExe
             if (-not $magick) {
@@ -2070,20 +2460,22 @@ function Get-FilePreviewImage {
             } else {
                 $tmpPng = Join-Path ([System.IO.Path]::GetTempPath()) ('ctools_imprev_' + [Guid]::NewGuid().ToString('N') + '.png')
                 $p = $null
+                $imTime = [int][Math]::Ceiling($timeoutSec)
+                $imMap = $magickMemMB * 2
                 try {
                     $psi = New-Object System.Diagnostics.ProcessStartInfo
                     $psi.FileName = $magick
-                    $psi.Arguments = '-limit memory 256MiB -limit map 512MiB -limit disk 512MiB -limit time 4 "' + $FilePath + '" -background none -flatten -thumbnail 280x280 "' + $tmpPng + '"'
+                    $psi.Arguments = "-limit memory ${magickMemMB}MiB -limit map ${imMap}MiB -limit disk ${imMap}MiB -limit time $imTime `"$FilePath`" -background none -flatten -thumbnail 280x280 `"$tmpPng`""
                     $psi.UseShellExecute = $false
                     $psi.CreateNoWindow = $true
                     $psi.RedirectStandardError = $true
                     $p = [System.Diagnostics.Process]::Start($psi)
                     $stderrTask = $p.StandardError.ReadToEndAsync()
-                    if (-not $p.WaitForExit(3500)) {
+                    if (-not $p.WaitForExit($timeoutMs)) {
                         try { $p.Kill() } catch {}
                         try { $p.WaitForExit(1000) } catch {}
-                        $reason = 'Vorschau abgebrochen: Rendern dauerte länger als 3,5 s (zu viele/große Ebenen).'
-                        Write-AppLog "Vorschau Timeout (> 3,5 s): $(Split-Path $FilePath -Leaf)" 'warn'
+                        $reason = "Vorschau abgebrochen: Timeout (> $timeoutSec s, änderbar unter ⚙)."
+                        Write-AppLog "Vorschau Timeout (> $timeoutSec s): $(Split-Path $FilePath -Leaf)" 'warn'
                     } elseif ([System.IO.File]::Exists($tmpPng) -and (Get-Item -LiteralPath $tmpPng).Length -gt 0) {
                         $pngBytes = [System.IO.File]::ReadAllBytes($tmpPng)
                     } else {
@@ -2092,7 +2484,7 @@ function Get-FilePreviewImage {
                         if ($errTxt -match 'data storage type is not supported') {
                             $reason = 'Keine Vorschau: ImageMagick unterstützt dieses XCF-Speicherformat nicht (meist 32-Bit Float / GIMP 3). Einmal in GIMP speichern legt einen Cache an.'
                         } elseif ($errTxt -match 'cache resources exhausted|time limit exceeded') {
-                            $reason = 'Vorschau abgebrochen: RAM-/Zeitlimit (256 MB / 4 s) zum Schutz des Systems erreicht.'
+                            $reason = "Vorschau abgebrochen: RAM-/Zeitlimit ($magickMemMB MiB / $timeoutSec s) erreicht – änderbar unter ⚙."
                         } elseif ($errTxt) {
                             $shortErr = ($errTxt -split "`r?`n")[0]
                             if ($shortErr.Length -gt 140) { $shortErr = $shortErr.Substring(0, 140) + '…' }
@@ -2235,7 +2627,8 @@ function Render-RowDetailCard {
     }
 
     $detailCard.Visibility = 'Visible'
-    $statsSidebar.Visibility = 'Visible'
+    Set-StatsSidebarVisible -Visible $true
+    $statsScrollViewer.ScrollToTop()
 }
 
 function Update-PreviewForSelectedRow {
@@ -2263,7 +2656,7 @@ function Update-PreviewForSelectedRow {
             $txtSelectedFolderName.Text = if ($leaf) { $leaf } else { $path }
             $txtSelectedFolderName.ToolTip = $path
             $selectedFolderCard.Visibility = 'Visible'
-            $statsSidebar.Visibility = 'Visible'
+            Set-StatsSidebarVisible -Visible $true
             return
         }
 
@@ -2287,7 +2680,7 @@ function Update-PreviewForSelectedRow {
             $txtPreviewCaption.Text = [System.IO.Path]::GetFileName($path)
             $txtPreviewCaption.ToolTip = $path
             $previewCard.Visibility = 'Visible'
-            $statsSidebar.Visibility = 'Visible'
+            Set-StatsSidebarVisible -Visible $true
         } elseif ($null -ne $prevRes -and -not [string]::IsNullOrWhiteSpace($prevRes.Reason)) {
             $script:CurrentPreviewPath = $path
             $imgPreview.Source = $null
@@ -2298,7 +2691,7 @@ function Update-PreviewForSelectedRow {
             $txtPreviewCaption.Text = [System.IO.Path]::GetFileName($path)
             $txtPreviewCaption.ToolTip = $path
             $previewCard.Visibility = 'Visible'
-            $statsSidebar.Visibility = 'Visible'
+            Set-StatsSidebarVisible -Visible $true
         } else {
             $previewCard.Visibility = 'Collapsed'
             $imgPreview.Source = $null
@@ -2416,6 +2809,10 @@ $btnUpdate.add_Click({
     Invoke-UpdateCheck
 })
 
+$btnSettings.add_Click({
+    Show-SettingsDialog
+})
+
 $btnSelectAll.add_Click({
     if ($null -ne $script:CurrentTable -and $script:CurrentTableSelectable) {
         foreach ($r in $script:CurrentTable.Rows) { $r['_checked'] = $true }
@@ -2454,6 +2851,7 @@ $window.add_ContentRendered({
             if ($ui.PSObject.Properties['height'] -and [double]$ui.height -ge 500) { $window.Height = [double]$ui.height }
             if ($ui.PSObject.Properties['maximized'] -and $ui.maximized -eq $true) { $window.WindowState = [System.Windows.WindowState]::Maximized }
             if ($ui.PSObject.Properties['treeWidth'] -and [double]$ui.treeWidth -ge 150) { $script:LastTreeWidth = [double]$ui.treeWidth }
+            if ($ui.PSObject.Properties['statsWidth'] -and [double]$ui.statsWidth -ge 180) { $script:LastStatsWidth = [double]$ui.statsWidth }
             if ($ui.PSObject.Properties['treeVisible']) { Set-TreeVisibility -Visible ([bool]$ui.treeVisible) -Width $script:LastTreeWidth }
             if ($ui.PSObject.Properties['logVisible']) { Set-LogVisibility -Visible ([bool]$ui.logVisible) }
             if ($ui.PSObject.Properties['activeTabId'] -and $ui.activeTabId) {
