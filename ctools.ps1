@@ -491,8 +491,12 @@ $script:UpdateRunner = $null
                                 <Button x:Name="BtnOpenPreviewFile" DockPanel.Dock="Right" Content="Öffnen" Padding="6,1" MinHeight="20" Height="20"
                                         FontSize="10.5" Style="{StaticResource HeaderBtn}" Margin="0"/>
                             </DockPanel>
-                            <Border Background="#F1F5F9" CornerRadius="4" Height="215" Padding="4" HorizontalAlignment="Stretch">
-                                <Image x:Name="ImgPreview" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+                            <Border x:Name="PreviewImageBox" Background="#CBD5E1" CornerRadius="4" Height="215" Padding="4" HorizontalAlignment="Stretch">
+                                <Grid>
+                                    <Image x:Name="ImgPreview" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                    <TextBlock x:Name="TxtPreviewReason" Text="" Visibility="Collapsed" FontSize="11.5" Foreground="#334155"
+                                               TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="8"/>
+                                </Grid>
                             </Border>
                             <TextBlock x:Name="TxtPreviewCaption" Text="" FontSize="11" Foreground="#64748B" Margin="0,5,0,0"
                                        TextTrimming="CharacterEllipsis" HorizontalAlignment="Center"/>
@@ -570,8 +574,10 @@ $selectedFolderCard    = $window.FindName('SelectedFolderCard')
 $txtSelectedFolderName = $window.FindName('TxtSelectedFolderName')
 $btnOpenSelectedFolder = $window.FindName('BtnOpenSelectedFolder')
 $previewCard           = $window.FindName('PreviewCard')
-$imgPreview         = $window.FindName('ImgPreview')
-$txtPreviewCaption  = $window.FindName('TxtPreviewCaption')
+$previewImageBox       = $window.FindName('PreviewImageBox')
+$imgPreview            = $window.FindName('ImgPreview')
+$txtPreviewReason      = $window.FindName('TxtPreviewReason')
+$txtPreviewCaption     = $window.FindName('TxtPreviewCaption')
 $btnOpenPreviewFile = $window.FindName('BtnOpenPreviewFile')
 $statsPanel         = $window.FindName('StatsPanel')
 $selectionBar       = $window.FindName('SelectionBar')
@@ -1983,17 +1989,22 @@ function Get-GimpCachedThumbnailBytes {
 
 function Get-FilePreviewImage {
     param([string]$FilePath)
-    if ([string]::IsNullOrWhiteSpace($FilePath) -or -not [System.IO.File]::Exists($FilePath)) { return $null }
+    if ([string]::IsNullOrWhiteSpace($FilePath) -or -not [System.IO.File]::Exists($FilePath)) {
+        return [pscustomobject]@{ Image = $null; Reason = '' }
+    }
     if ($script:PreviewCache.ContainsKey($FilePath)) { return $script:PreviewCache[$FilePath] }
 
     $ext = [System.IO.Path]::GetExtension($FilePath).ToLowerInvariant()
     $isXcfGz = $FilePath.EndsWith('.xcf.gz', [System.StringComparison]::OrdinalIgnoreCase)
-    if (-not $isXcfGz -and $ext -notin @('.pdf', '.xcf', '.psd', '.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff', '.mp4', '.mov')) { return $null }
+    if (-not $isXcfGz -and $ext -notin @('.pdf', '.xcf', '.psd', '.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff', '.mp4', '.mov')) {
+        return [pscustomobject]@{ Image = $null; Reason = '' }
+    }
 
     $fileBytes = [long]0
     try { $fileBytes = (Get-Item -LiteralPath $FilePath).Length } catch {}
 
     $pngBytes = $null
+    $reason = ''
 
     # Stufe 0 (1 ms, 0 MB RAM, auch für 3,5-GB-XCFs!): GIMP / FreeDesktop Thumbnail-Cache
     if ($isXcfGz -or $ext -eq '.xcf') {
@@ -2009,67 +2020,102 @@ function Get-FilePreviewImage {
     }
 
     # Stufe 2a: Ghostscript-Fallback für PDFs (max. 150 MB, Timeout + harter Kill)
-    if ($null -eq $pngBytes -and $ext -eq '.pdf' -and $fileBytes -le (150MB)) {
-        $gs = Get-HostGhostscriptExe
-        if ($gs) {
-            $tmpPng = Join-Path ([System.IO.Path]::GetTempPath()) ('ctools_prev_' + [Guid]::NewGuid().ToString('N') + '.png')
-            $p = $null
-            try {
-                $psi = New-Object System.Diagnostics.ProcessStartInfo
-                $psi.FileName = $gs
-                $psi.Arguments = '-dSAFER -dBATCH -dNOPAUSE -dNOPROMPT -sDEVICE=png16m -r72 -dFirstPage=1 -dLastPage=1 "-sOutputFile=' + $tmpPng + '" "' + $FilePath + '"'
-                $psi.UseShellExecute = $false
-                $psi.CreateNoWindow = $true
-                $p = [System.Diagnostics.Process]::Start($psi)
-                if (-not $p.WaitForExit(4000)) {
-                    try { $p.Kill() } catch {}
-                    try { $p.WaitForExit(1000) } catch {}
-                } elseif ([System.IO.File]::Exists($tmpPng) -and (Get-Item -LiteralPath $tmpPng).Length -gt 0) {
-                    $pngBytes = [System.IO.File]::ReadAllBytes($tmpPng)
+    if ($null -eq $pngBytes -and $ext -eq '.pdf') {
+        if ($fileBytes -gt (150MB)) {
+            $reason = "PDF zu groß für Live-Vorschau ($([Math]::Round($fileBytes / 1MB, 0)) MB > 150 MB Limit)."
+        } else {
+            $gs = Get-HostGhostscriptExe
+            if (-not $gs) {
+                $reason = 'Kein PDF-Vorschau-Renderer (PowerToys/Ghostscript) gefunden.'
+            } else {
+                $tmpPng = Join-Path ([System.IO.Path]::GetTempPath()) ('ctools_prev_' + [Guid]::NewGuid().ToString('N') + '.png')
+                $p = $null
+                try {
+                    $psi = New-Object System.Diagnostics.ProcessStartInfo
+                    $psi.FileName = $gs
+                    $psi.Arguments = '-dSAFER -dBATCH -dNOPAUSE -dNOPROMPT -sDEVICE=png16m -r72 -dFirstPage=1 -dLastPage=1 "-sOutputFile=' + $tmpPng + '" "' + $FilePath + '"'
+                    $psi.UseShellExecute = $false
+                    $psi.CreateNoWindow = $true
+                    $p = [System.Diagnostics.Process]::Start($psi)
+                    if (-not $p.WaitForExit(4000)) {
+                        try { $p.Kill() } catch {}
+                        try { $p.WaitForExit(1000) } catch {}
+                        $reason = 'PDF-Vorschau abgebrochen (Zeitüberschreitung > 4 s).'
+                    } elseif ([System.IO.File]::Exists($tmpPng) -and (Get-Item -LiteralPath $tmpPng).Length -gt 0) {
+                        $pngBytes = [System.IO.File]::ReadAllBytes($tmpPng)
+                    } else {
+                        $reason = 'Ghostscript konnte keine Vorschau für diese PDF erzeugen.'
+                    }
+                } catch {
+                    $reason = "Fehler bei PDF-Vorschau: $($_.Exception.Message)"
+                } finally {
+                    if ($null -ne $p) { try { $p.Dispose() } catch {} }
+                    if ([System.IO.File]::Exists($tmpPng)) { Remove-Item -LiteralPath $tmpPng -Force -ErrorAction SilentlyContinue }
                 }
-            } catch {} finally {
-                if ($null -ne $p) { try { $p.Dispose() } catch {} }
-                if ([System.IO.File]::Exists($tmpPng)) { Remove-Item -LiteralPath $tmpPng -Force -ErrorAction SilentlyContinue }
             }
         }
     }
 
     # Stufe 2b: ImageMagick-Fallback für .xcf, .xcf.gz und .psd
-    # Harte Schutzgrenzen: max. 60 MB Dateigröße, RAM/Disk-Limit & sofortiger Kill nach 3,5 s (verhindert RAM-/Swap-Freeze!)
+    # Fix: erst -background none -flatten (Transparenz erhalten, weiße Logos bleiben auf grauem Hintergrund sichtbar!)
     if ($null -eq $pngBytes -and ($isXcfGz -or $ext -in @('.xcf', '.psd'))) {
         if ($fileBytes -gt (60MB)) {
-            Write-AppLog "Vorschau übersprungen ($([Math]::Round($fileBytes / 1MB, 1)) MB > 60 MB Limit): $(Split-Path $FilePath -Leaf)" 'info'
-            $script:PreviewCache[$FilePath] = $null
-            return $null
-        }
-        $magick = Get-HostMagickExe
-        if ($magick) {
-            $tmpPng = Join-Path ([System.IO.Path]::GetTempPath()) ('ctools_imprev_' + [Guid]::NewGuid().ToString('N') + '.png')
-            $p = $null
-            try {
-                $psi = New-Object System.Diagnostics.ProcessStartInfo
-                $psi.FileName = $magick
-                $psi.Arguments = '-limit memory 256MiB -limit map 512MiB -limit disk 512MiB -limit time 4 "' + $FilePath + '" -background white -alpha remove -flatten -thumbnail 280x280 "' + $tmpPng + '"'
-                $psi.UseShellExecute = $false
-                $psi.CreateNoWindow = $true
-                $p = [System.Diagnostics.Process]::Start($psi)
-                if (-not $p.WaitForExit(3500)) {
-                    try { $p.Kill() } catch {}
-                    try { $p.WaitForExit(1000) } catch {}
-                    Write-AppLog "Vorschau abgebrochen (Timeout > 3,5 s): $(Split-Path $FilePath -Leaf)" 'warn'
-                } elseif ([System.IO.File]::Exists($tmpPng) -and (Get-Item -LiteralPath $tmpPng).Length -gt 0) {
-                    $pngBytes = [System.IO.File]::ReadAllBytes($tmpPng)
+            $sizeMb = [Math]::Round($fileBytes / 1MB, 1)
+            $reason = "Vorschau übersprungen: Datei zu groß ($sizeMb MB > 60 MB Limit) und kein GIMP-Thumbnail im Cache. (Einmal in GIMP speichern erzeugt einen schnellen Cache.)"
+            Write-AppLog "Vorschau übersprungen ($sizeMb MB > 60 MB): $(Split-Path $FilePath -Leaf)" 'info'
+        } else {
+            $magick = Get-HostMagickExe
+            if (-not $magick) {
+                $reason = 'Kein XCF-Vorschau-Renderer (ImageMagick) gefunden.'
+            } else {
+                $tmpPng = Join-Path ([System.IO.Path]::GetTempPath()) ('ctools_imprev_' + [Guid]::NewGuid().ToString('N') + '.png')
+                $p = $null
+                try {
+                    $psi = New-Object System.Diagnostics.ProcessStartInfo
+                    $psi.FileName = $magick
+                    $psi.Arguments = '-limit memory 256MiB -limit map 512MiB -limit disk 512MiB -limit time 4 "' + $FilePath + '" -background none -flatten -thumbnail 280x280 "' + $tmpPng + '"'
+                    $psi.UseShellExecute = $false
+                    $psi.CreateNoWindow = $true
+                    $psi.RedirectStandardError = $true
+                    $p = [System.Diagnostics.Process]::Start($psi)
+                    $stderrTask = $p.StandardError.ReadToEndAsync()
+                    if (-not $p.WaitForExit(3500)) {
+                        try { $p.Kill() } catch {}
+                        try { $p.WaitForExit(1000) } catch {}
+                        $reason = 'Vorschau abgebrochen: Rendern dauerte länger als 3,5 s (zu viele/große Ebenen).'
+                        Write-AppLog "Vorschau Timeout (> 3,5 s): $(Split-Path $FilePath -Leaf)" 'warn'
+                    } elseif ([System.IO.File]::Exists($tmpPng) -and (Get-Item -LiteralPath $tmpPng).Length -gt 0) {
+                        $pngBytes = [System.IO.File]::ReadAllBytes($tmpPng)
+                    } else {
+                        $errTxt = ''
+                        try { if ($stderrTask.Wait(500)) { $errTxt = $stderrTask.Result.Trim() } } catch {}
+                        if ($errTxt -match 'data storage type is not supported') {
+                            $reason = 'Keine Vorschau: ImageMagick unterstützt dieses XCF-Speicherformat nicht (meist 32-Bit Float / GIMP 3). Einmal in GIMP speichern legt einen Cache an.'
+                        } elseif ($errTxt -match 'cache resources exhausted|time limit exceeded') {
+                            $reason = 'Vorschau abgebrochen: RAM-/Zeitlimit (256 MB / 4 s) zum Schutz des Systems erreicht.'
+                        } elseif ($errTxt) {
+                            $shortErr = ($errTxt -split "`r?`n")[0]
+                            if ($shortErr.Length -gt 140) { $shortErr = $shortErr.Substring(0, 140) + '…' }
+                            $reason = "Keine Vorschau (ImageMagick): $shortErr"
+                        } else {
+                            $reason = 'Keine Vorschau verfügbar (ImageMagick lieferte kein Bild).'
+                        }
+                    }
+                } catch {
+                    $reason = "Vorschau-Fehler: $($_.Exception.Message)"
+                } finally {
+                    if ($null -ne $p) { try { $p.Dispose() } catch {} }
+                    if ([System.IO.File]::Exists($tmpPng)) { Remove-Item -LiteralPath $tmpPng -Force -ErrorAction SilentlyContinue }
                 }
-            } catch {} finally {
-                if ($null -ne $p) { try { $p.Dispose() } catch {} }
-                if ([System.IO.File]::Exists($tmpPng)) { Remove-Item -LiteralPath $tmpPng -Force -ErrorAction SilentlyContinue }
             }
         }
     }
 
     if ($null -eq $pngBytes -or $pngBytes.Length -eq 0) {
-        $script:PreviewCache[$FilePath] = $null
-        return $null
+        if (-not $reason) { $reason = 'Keine Vorschau für diese Datei verfügbar.' }
+        $resObj = [pscustomobject]@{ Image = $null; Reason = $reason }
+        $script:PreviewCache[$FilePath] = $resObj
+        return $resObj
     }
     try {
         $ms = New-Object System.IO.MemoryStream(,$pngBytes)
@@ -2081,9 +2127,12 @@ function Get-FilePreviewImage {
         $bmp.Freeze()
         $ms.Dispose()
         if ($script:PreviewCache.Count -gt 80) { $script:PreviewCache.Clear() }
-        $script:PreviewCache[$FilePath] = $bmp
-        return $bmp
-    } catch { return $null }
+        $resObj = [pscustomobject]@{ Image = $bmp; Reason = '' }
+        $script:PreviewCache[$FilePath] = $resObj
+        return $resObj
+    } catch {
+        return [pscustomobject]@{ Image = $null; Reason = 'Vorschaubild konnte nicht dekodiert werden.' }
+    }
 }
 
 function Render-RowDetailCard {
@@ -2227,10 +2276,25 @@ function Update-PreviewForSelectedRow {
             $script:CurrentPreviewPath = ''
             return
         }
-        $img = Get-FilePreviewImage -FilePath $path
-        if ($null -ne $img) {
+        $prevRes = Get-FilePreviewImage -FilePath $path
+        if ($null -ne $prevRes -and $null -ne $prevRes.Image) {
             $script:CurrentPreviewPath = $path
-            $imgPreview.Source = $img
+            $imgPreview.Source = $prevRes.Image
+            $imgPreview.Visibility = 'Visible'
+            $txtPreviewReason.Text = ''
+            $txtPreviewReason.Visibility = 'Collapsed'
+            $previewImageBox.Height = 215
+            $txtPreviewCaption.Text = [System.IO.Path]::GetFileName($path)
+            $txtPreviewCaption.ToolTip = $path
+            $previewCard.Visibility = 'Visible'
+            $statsSidebar.Visibility = 'Visible'
+        } elseif ($null -ne $prevRes -and -not [string]::IsNullOrWhiteSpace($prevRes.Reason)) {
+            $script:CurrentPreviewPath = $path
+            $imgPreview.Source = $null
+            $imgPreview.Visibility = 'Collapsed'
+            $txtPreviewReason.Text = $prevRes.Reason
+            $txtPreviewReason.Visibility = 'Visible'
+            $previewImageBox.Height = 95
             $txtPreviewCaption.Text = [System.IO.Path]::GetFileName($path)
             $txtPreviewCaption.ToolTip = $path
             $previewCard.Visibility = 'Visible'
@@ -2238,6 +2302,7 @@ function Update-PreviewForSelectedRow {
         } else {
             $previewCard.Visibility = 'Collapsed'
             $imgPreview.Source = $null
+            $txtPreviewReason.Visibility = 'Collapsed'
             $script:CurrentPreviewPath = ''
         }
     } catch {
