@@ -1952,6 +1952,35 @@ function Get-HostMagickExe {
     return ''
 }
 
+function Get-GimpCachedThumbnailBytes {
+    param([string]$FilePath)
+    try {
+        $uriStr = ([System.Uri]::new($FilePath)).AbsoluteUri
+        $md5 = [System.Security.Cryptography.MD5]::Create()
+        try {
+            $hashBytes = $md5.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($uriStr))
+            $hashHex = ([System.BitConverter]::ToString($hashBytes).Replace('-', '').ToLowerInvariant())
+        } finally { $md5.Dispose() }
+
+        $fileName = "$hashHex.png"
+        $dirs = @(
+            (Join-Path $env:LOCALAPPDATA 'thumbnails\large'),
+            (Join-Path $env:LOCALAPPDATA 'thumbnails\normal'),
+            (Join-Path $env:USERPROFILE '.cache\thumbnails\large'),
+            (Join-Path $env:USERPROFILE '.cache\thumbnails\normal'),
+            (Join-Path $env:USERPROFILE '.thumbnails\large'),
+            (Join-Path $env:USERPROFILE '.thumbnails\normal')
+        )
+        foreach ($d in $dirs) {
+            $cand = Join-Path $d $fileName
+            if ([System.IO.File]::Exists($cand)) {
+                return [System.IO.File]::ReadAllBytes($cand)
+            }
+        }
+    } catch {}
+    return $null
+}
+
 function Get-FilePreviewImage {
     param([string]$FilePath)
     if ([string]::IsNullOrWhiteSpace($FilePath) -or -not [System.IO.File]::Exists($FilePath)) { return $null }
@@ -1961,20 +1990,30 @@ function Get-FilePreviewImage {
     $isXcfGz = $FilePath.EndsWith('.xcf.gz', [System.StringComparison]::OrdinalIgnoreCase)
     if (-not $isXcfGz -and $ext -notin @('.pdf', '.xcf', '.psd', '.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff', '.mp4', '.mov')) { return $null }
 
+    $fileBytes = [long]0
+    try { $fileBytes = (Get-Item -LiteralPath $FilePath).Length } catch {}
+
     $pngBytes = $null
+
+    # Stufe 0 (1 ms, 0 MB RAM, auch für 3,5-GB-XCFs!): GIMP / FreeDesktop Thumbnail-Cache
+    if ($isXcfGz -or $ext -eq '.xcf') {
+        $pngBytes = Get-GimpCachedThumbnailBytes -FilePath $FilePath
+    }
+
     # Stufe 1: Windows Shell / PowerToys Thumbnail-Cache (~15 ms)
-    if (-not $isXcfGz) {
+    if ($null -eq $pngBytes -and -not $isXcfGz) {
         try {
             Initialize-ShellThumbnailHelper
             $pngBytes = [Ctools.ShellThumbnail]::GetPngBytes($FilePath, 280)
         } catch {}
     }
 
-    # Stufe 2a: Ghostscript-Fallback für PDFs (falls PowerToys-Thumbnail nicht verfügbar)
-    if ($null -eq $pngBytes -and $ext -eq '.pdf') {
+    # Stufe 2a: Ghostscript-Fallback für PDFs (max. 150 MB, Timeout + harter Kill)
+    if ($null -eq $pngBytes -and $ext -eq '.pdf' -and $fileBytes -le (150MB)) {
         $gs = Get-HostGhostscriptExe
         if ($gs) {
             $tmpPng = Join-Path ([System.IO.Path]::GetTempPath()) ('ctools_prev_' + [Guid]::NewGuid().ToString('N') + '.png')
+            $p = $null
             try {
                 $psi = New-Object System.Diagnostics.ProcessStartInfo
                 $psi.FileName = $gs
@@ -1982,39 +2021,56 @@ function Get-FilePreviewImage {
                 $psi.UseShellExecute = $false
                 $psi.CreateNoWindow = $true
                 $p = [System.Diagnostics.Process]::Start($psi)
-                [void]$p.WaitForExit(5000)
-                if ([System.IO.File]::Exists($tmpPng) -and (Get-Item -LiteralPath $tmpPng).Length -gt 0) {
+                if (-not $p.WaitForExit(4000)) {
+                    try { $p.Kill() } catch {}
+                    try { $p.WaitForExit(1000) } catch {}
+                } elseif ([System.IO.File]::Exists($tmpPng) -and (Get-Item -LiteralPath $tmpPng).Length -gt 0) {
                     $pngBytes = [System.IO.File]::ReadAllBytes($tmpPng)
                 }
             } catch {} finally {
+                if ($null -ne $p) { try { $p.Dispose() } catch {} }
                 if ([System.IO.File]::Exists($tmpPng)) { Remove-Item -LiteralPath $tmpPng -Force -ErrorAction SilentlyContinue }
             }
         }
     }
 
     # Stufe 2b: ImageMagick-Fallback für .xcf, .xcf.gz und .psd
+    # Harte Schutzgrenzen: max. 60 MB Dateigröße, RAM/Disk-Limit & sofortiger Kill nach 3,5 s (verhindert RAM-/Swap-Freeze!)
     if ($null -eq $pngBytes -and ($isXcfGz -or $ext -in @('.xcf', '.psd'))) {
+        if ($fileBytes -gt (60MB)) {
+            Write-AppLog "Vorschau übersprungen ($([Math]::Round($fileBytes / 1MB, 1)) MB > 60 MB Limit): $(Split-Path $FilePath -Leaf)" 'info'
+            $script:PreviewCache[$FilePath] = $null
+            return $null
+        }
         $magick = Get-HostMagickExe
         if ($magick) {
             $tmpPng = Join-Path ([System.IO.Path]::GetTempPath()) ('ctools_imprev_' + [Guid]::NewGuid().ToString('N') + '.png')
+            $p = $null
             try {
                 $psi = New-Object System.Diagnostics.ProcessStartInfo
                 $psi.FileName = $magick
-                $psi.Arguments = '"' + $FilePath + '" -background white -alpha remove -flatten -thumbnail 280x280 "' + $tmpPng + '"'
+                $psi.Arguments = '-limit memory 256MiB -limit map 512MiB -limit disk 512MiB -limit time 4 "' + $FilePath + '" -background white -alpha remove -flatten -thumbnail 280x280 "' + $tmpPng + '"'
                 $psi.UseShellExecute = $false
                 $psi.CreateNoWindow = $true
                 $p = [System.Diagnostics.Process]::Start($psi)
-                [void]$p.WaitForExit(8000)
-                if ([System.IO.File]::Exists($tmpPng) -and (Get-Item -LiteralPath $tmpPng).Length -gt 0) {
+                if (-not $p.WaitForExit(3500)) {
+                    try { $p.Kill() } catch {}
+                    try { $p.WaitForExit(1000) } catch {}
+                    Write-AppLog "Vorschau abgebrochen (Timeout > 3,5 s): $(Split-Path $FilePath -Leaf)" 'warn'
+                } elseif ([System.IO.File]::Exists($tmpPng) -and (Get-Item -LiteralPath $tmpPng).Length -gt 0) {
                     $pngBytes = [System.IO.File]::ReadAllBytes($tmpPng)
                 }
             } catch {} finally {
+                if ($null -ne $p) { try { $p.Dispose() } catch {} }
                 if ([System.IO.File]::Exists($tmpPng)) { Remove-Item -LiteralPath $tmpPng -Force -ErrorAction SilentlyContinue }
             }
         }
     }
 
-    if ($null -eq $pngBytes -or $pngBytes.Length -eq 0) { return $null }
+    if ($null -eq $pngBytes -or $pngBytes.Length -eq 0) {
+        $script:PreviewCache[$FilePath] = $null
+        return $null
+    }
     try {
         $ms = New-Object System.IO.MemoryStream(,$pngBytes)
         $bmp = New-Object System.Windows.Media.Imaging.BitmapImage
