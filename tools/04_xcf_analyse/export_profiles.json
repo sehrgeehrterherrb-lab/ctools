@@ -8,7 +8,6 @@
         {
           "suffix": "_print24_cmyk",
           "format": "tiff",
-          "subfolder": "Export/Druck_print24",
           "dpi": 300,
           "bit_depth": 8,
           "flatten": true,
@@ -18,7 +17,6 @@
         {
           "suffix": "_social_2048",
           "format": "jpg",
-          "subfolder": "Export/Social_Media",
           "max_long_side": 2048,
           "dpi": 72,
           "bit_depth": 8,
@@ -29,7 +27,6 @@
         {
           "suffix": "_web_1080",
           "format": "webp",
-          "subfolder": "Export/Social_Media",
           "max_long_side": 1080,
           "dpi": 72,
           "bit_depth": 8,
@@ -47,7 +44,6 @@
         {
           "suffix": "_print24_cmyk",
           "format": "tiff",
-          "subfolder": "Export/Druck_print24",
           "dpi": 300,
           "bit_depth": 8,
           "flatten": true,
@@ -64,7 +60,6 @@
         {
           "suffix": "_print24",
           "format": "pdf",
-          "subfolder": "Export/Druck_print24",
           "dpi": 300,
           "bit_depth": 8,
           "flatten": true,
@@ -73,7 +68,6 @@
         {
           "suffix": "_kontrolle",
           "format": "jpg",
-          "subfolder": "Export/Druck_print24",
           "max_long_side": 1600,
           "dpi": 150,
           "bit_depth": 8,
@@ -91,7 +85,6 @@
         {
           "suffix": "_feed_2048",
           "format": "jpg",
-          "subfolder": "Export/Social_Media",
           "max_long_side": 2048,
           "dpi": 72,
           "bit_depth": 8,
@@ -102,7 +95,6 @@
         {
           "suffix": "_web_1080",
           "format": "webp",
-          "subfolder": "Export/Social_Media",
           "max_long_side": 1080,
           "dpi": 72,
           "bit_depth": 8,
@@ -113,7 +105,6 @@
         {
           "suffix": "_transparent_2048",
           "format": "png",
-          "subfolder": "Export/Social_Media",
           "max_long_side": 2048,
           "dpi": 72,
           "bit_depth": 8,
@@ -130,7 +121,6 @@
         {
           "suffix": "_fineart_16bit",
           "format": "tiff",
-          "subfolder": "Export/FineArt_Prints",
           "dpi": 300,
           "bit_depth": 16,
           "flatten": true,
@@ -140,7 +130,6 @@
         {
           "suffix": "_fineart_16bit",
           "format": "png",
-          "subfolder": "Export/FineArt_Prints",
           "dpi": 300,
           "bit_depth": 16,
           "flatten": false,
@@ -156,7 +145,6 @@
         {
           "suffix": "_freigestellt",
           "format": "png",
-          "subfolder": "Export/Freisteller",
           "dpi": 300,
           "bit_depth": 8,
           "flatten": false,
@@ -165,7 +153,6 @@
         {
           "suffix": "_freigestellt",
           "format": "webp",
-          "subfolder": "Export/Freisteller",
           "dpi": 300,
           "bit_depth": 8,
           "flatten": false,

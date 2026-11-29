@@ -541,6 +541,11 @@ function Build-AnalyzedRow {
         confirm = "Social-Media-Paket (JPG 2048 px + WebP 1080 px + PNG transparent) in einem Rutsch exportieren?`n$($Info.Name)"
     })
 
+    $actions.Add(@{
+        label  = 'Im Explorer zeigen'
+        action = 'OpenExportFolder'
+    })
+
     if ($Info.IsGz) {
         if ($Info.LayersInspected) {
             $actions.Add(@{
@@ -954,11 +959,37 @@ function Invoke-ModifyXcfBatch {
     }
 }
 
+function Get-CommonDirectory {
+    param([string[]]$FilePaths)
+    $dirs = @($FilePaths | Where-Object { $_ } | ForEach-Object { Split-Path -Parent $_ } | Select-Object -Unique)
+    if ($dirs.Count -eq 0) { return '' }
+    if ($dirs.Count -eq 1) { return $dirs[0] }
+
+    $parts = $dirs[0].TrimEnd('\') -split '\\'
+    $commonLen = $parts.Length
+    for ($i = 1; $i -lt $dirs.Count; $i++) {
+        $other = $dirs[$i].TrimEnd('\') -split '\\'
+        $max = [Math]::Min($commonLen, $other.Length)
+        $m = 0
+        while ($m -lt $max -and [string]::Equals($parts[$m], $other[$m], [System.StringComparison]::OrdinalIgnoreCase)) {
+            $m++
+        }
+        $commonLen = $m
+        if ($commonLen -eq 0) { break }
+    }
+    if ($commonLen -le 0) { return $dirs[0] }
+    $cand = ($parts[0..($commonLen - 1)] -join '\')
+    if ($cand -match '^[A-Za-z]:$') { $cand += '\' }
+    if (Test-Path -LiteralPath $cand -PathType Container) { return $cand }
+    return $dirs[0]
+}
+
 function Invoke-ExportWithProfile {
     param(
         [string[]]$Paths,
         [string]$ProfileId,
-        [string]$CustomOutDir
+        [string]$CustomOutDir,
+        [bool]$OpenFolder = $true
     )
     if ($Paths.Count -eq 0) { throw 'Keine XCF-Datei(en) für den Export ausgewählt.' }
     $prof = Get-ExportProfileById -ProfileId $ProfileId
@@ -979,12 +1010,45 @@ function Invoke-ExportWithProfile {
         overwrite_exports = $false
     }
 
+    [string[]]$exportedList = @()
+    if ($res.PSObject.Properties['exported_paths'] -and $null -ne $res.exported_paths) {
+        $exportedList = @($res.exported_paths | ForEach-Object { [string]$_ } | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) })
+    }
+
+    $commonDir = Get-CommonDirectory -FilePaths $exportedList
+    $fileLines = New-Object 'System.Collections.Generic.List[string]'
+    $shown = 0
+    foreach ($ep in $exportedList) {
+        $shown++
+        if ($shown -le 10) {
+            $sz = Format-Bytes ((Get-Item -LiteralPath $ep).Length)
+            [void]$fileLines.Add("• $(Split-Path $ep -Leaf) ($sz)")
+        }
+    }
+    if ($exportedList.Count -gt 10) {
+        [void]$fileLines.Add("… und $($exportedList.Count - 10) weitere Datei(en)")
+    }
+
+    if ($OpenFolder -and $exportedList.Count -gt 0) {
+        try {
+            if ($exportedList.Count -eq 1) {
+                Start-Process -FilePath 'explorer.exe' -ArgumentList "/select,`"$($exportedList[0])`""
+            } elseif ($commonDir -and (Test-Path -LiteralPath $commonDir -PathType Container)) {
+                Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$commonDir`""
+            }
+        } catch {}
+    }
+
+    $dirLine = if ($commonDir) { "`nZielordner: $commonDir" } else { '' }
+    $listBlock = if ($fileLines.Count -gt 0) { "`n`nErzeugte Dateien:`n" + ($fileLines -join "`n") } else { '' }
+    $errLine = if ([int]$res.err_count -gt 0) { "`nFehler: $($res.err_count)" } else { '' }
+
     Send-Progress 100 "Export abgeschlossen ($($res.exported_total) Zieldatei(en) erzeugt)."
     Send-Event @{
         type  = 'message'
         level = $(if ($res.err_count -gt 0) { 'warn' } else { 'info' })
         title = 'XCF Multi-Export'
-        text  = "Profil: $($prof.label)`nVerarbeitete XCFs: $($res.ok_count)`nErzeugte Exportdateien: $($res.exported_total)`nFehler: $($res.err_count)"
+        text  = "Profil: $($prof.label)`nVerarbeitete XCFs: $($res.ok_count)$errLine$dirLine$listBlock"
     }
 }
 
@@ -1002,6 +1066,7 @@ try {
     $targetDpi  = if ($p -and $p.PSObject.Properties['targetDpi'] -and $p.targetDpi) { [double]$p.targetDpi } else { 300.0 }
     $exportProf = if ($p -and $p.PSObject.Properties['exportProfile'] -and $p.exportProfile) { [string]$p.exportProfile } else { 'kombi_print_social' }
     $exportDir  = if ($p -and $p.PSObject.Properties['exportDir'] -and $p.exportDir) { [string]$p.exportDir } else { '' }
+    $openExpDir = if ($p -and $p.PSObject.Properties['openExportFolder']) { ($p.openExportFolder -eq $true) } else { $true }
 
     switch ($action) {
         'ScanXcf' {
@@ -1109,22 +1174,29 @@ try {
 
         'ExportBatch' {
             [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
-            Invoke-ExportWithProfile -Paths $paths -ProfileId $exportProf -CustomOutDir $exportDir
+            Invoke-ExportWithProfile -Paths $paths -ProfileId $exportProf -CustomOutDir $exportDir -OpenFolder $openExpDir
         }
 
         'ExportPrint24Cmyk' {
             [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
-            Invoke-ExportWithProfile -Paths $paths -ProfileId 'print24_cmyk_tiff' -CustomOutDir $exportDir
+            Invoke-ExportWithProfile -Paths $paths -ProfileId 'print24_cmyk_tiff' -CustomOutDir $exportDir -OpenFolder $openExpDir
         }
 
         'ExportSocialPack' {
             [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
-            Invoke-ExportWithProfile -Paths $paths -ProfileId 'social_multi' -CustomOutDir $exportDir
+            Invoke-ExportWithProfile -Paths $paths -ProfileId 'social_multi' -CustomOutDir $exportDir -OpenFolder $openExpDir
         }
 
         'ExportKombiPack' {
             [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
-            Invoke-ExportWithProfile -Paths $paths -ProfileId 'kombi_print_social' -CustomOutDir $exportDir
+            Invoke-ExportWithProfile -Paths $paths -ProfileId 'kombi_print_social' -CustomOutDir $exportDir -OpenFolder $openExpDir
+        }
+
+        'OpenExportFolder' {
+            [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
+            if ($paths.Count -eq 0) { throw 'Keine Datei ausgewählt.' }
+            Start-Process -FilePath 'explorer.exe' -ArgumentList "/select,`"$($paths[0])`""
+            Send-Log "Explorer geöffnet: $(Split-Path -Parent $paths[0])" 'info'
         }
 
         'CompressBatch' {

@@ -343,7 +343,7 @@ def run_modify_xcf(job):
 def export_single_target(pdb, master_img, src_path, target, job, cmyk_icc):
     fmt = str(target.get('format', 'png')).lower().strip('.')
     suffix = str(target.get('suffix', ''))
-    subfolder = str(target.get('subfolder', 'Export')).strip('/\\')
+    subfolder = str(target.get('subfolder', '') or '').strip('/\\')
     custom_out = str(job.get('custom_output_dir', '') or '').strip()
     allow_overwrite = bool(job.get('overwrite_exports', False))
 

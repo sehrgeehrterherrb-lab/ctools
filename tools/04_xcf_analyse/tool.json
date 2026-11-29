@@ -158,11 +158,10 @@
           ]
         },
         {
-          "type": "folder",
-          "id": "exportDir",
-          "label": "Ziel:",
-          "default": "",
-          "width": 135
+          "type": "checkbox",
+          "id": "openExportFolder",
+          "label": "Ordner öffnen",
+          "default": true
         },
         {
           "type": "button",
@@ -171,7 +170,7 @@
           "action": "ExportBatch",
           "style": "accent",
           "requiresSelection": true,
-          "tooltip": "Öffnet jede ausgewählte XCF einmal in GIMP Console und exportiert alle Zielformate des gewählten Profils (leeres Ziel = Export-Unterordner neben XCF)",
+          "tooltip": "Öffnet jede ausgewählte XCF einmal in GIMP Console und exportiert alle Zielformate in einen Export-Unterordner neben der XCF",
           "confirm": "Ausgewählte XCF-Dateien mit dem gewählten Export-Profil exportieren?"
         }
       ]
