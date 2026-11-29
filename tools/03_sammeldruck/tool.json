@@ -1,6 +1,6 @@
 {
   "id": "sammeldruck",
-  "title": "Sammeldruck",
+  "title": "PDF erstellen",
   "description": "★ print24 Sammel-PDF (z. B. 1000 Seiten) verlustfrei per qpdf aus mehreren Motiven zusammenstellen – inkl. Seitenzahl-, Format- und 1-GB-Gegenprüfung.",
   "script": "run.ps1",
   "onActivateAction": "LoadFolder",

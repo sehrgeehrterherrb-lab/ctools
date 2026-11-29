@@ -381,8 +381,10 @@ $script:UpdateRunner = $null
                             Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569" ToolTip="Verknüpfung im Windows Senden-an-Menü anlegen"/>
                     <Button x:Name="BtnUpdate" Content="Update prüfen" Style="{StaticResource HeaderBtn}"
                             Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569" ToolTip="Prüft Git auf neue Versionen"/>
-                    <Button x:Name="BtnSettings" Content="⚙" Width="32" FontSize="14" Style="{StaticResource HeaderBtn}"
-                            Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569" ToolTip="Einstellungen (Allgemein &amp; Module)"/>
+                    <Button x:Name="BtnSettings" Width="32" Padding="0" Style="{StaticResource HeaderBtn}"
+                            Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569" ToolTip="Einstellungen (Allgemein &amp; Module)">
+                        <TextBlock Text="&#xE713;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                    </Button>
                 </StackPanel>
 
                 <Grid VerticalAlignment="Center">
