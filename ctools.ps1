@@ -1873,6 +1873,7 @@ $txtWorkingDir.add_SelectionChanged({
 $script:PreviewCache = @{}
 $script:CurrentPreviewPath = ''
 $script:GhostscriptExeCache = $null
+$script:MagickExeCache = $null
 
 function Initialize-ShellThumbnailHelper {
     if ('Ctools.ShellThumbnail' -as [type]) { return }
@@ -1938,22 +1939,38 @@ function Get-HostGhostscriptExe {
     return ''
 }
 
+function Get-HostMagickExe {
+    if ($null -ne $script:MagickExeCache) { return $script:MagickExeCache }
+    $cmd = Get-Command 'magick.exe' -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source) { $script:MagickExeCache = $cmd.Source; return $cmd.Source }
+    $imDirs = Get-ChildItem -LiteralPath $env:ProgramFiles -Directory -Filter 'ImageMagick*' -ErrorAction SilentlyContinue | Sort-Object Name -Descending
+    foreach ($d in $imDirs) {
+        $exe = Join-Path $d.FullName 'magick.exe'
+        if ([System.IO.File]::Exists($exe)) { $script:MagickExeCache = $exe; return $exe }
+    }
+    $script:MagickExeCache = ''
+    return ''
+}
+
 function Get-FilePreviewImage {
     param([string]$FilePath)
     if ([string]::IsNullOrWhiteSpace($FilePath) -or -not [System.IO.File]::Exists($FilePath)) { return $null }
     if ($script:PreviewCache.ContainsKey($FilePath)) { return $script:PreviewCache[$FilePath] }
 
     $ext = [System.IO.Path]::GetExtension($FilePath).ToLowerInvariant()
-    if ($ext -notin @('.pdf', '.xcf', '.psd', '.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff', '.mp4', '.mov')) { return $null }
+    $isXcfGz = $FilePath.EndsWith('.xcf.gz', [System.StringComparison]::OrdinalIgnoreCase)
+    if (-not $isXcfGz -and $ext -notin @('.pdf', '.xcf', '.psd', '.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff', '.mp4', '.mov')) { return $null }
 
     $pngBytes = $null
     # Stufe 1: Windows Shell / PowerToys Thumbnail-Cache (~15 ms)
-    try {
-        Initialize-ShellThumbnailHelper
-        $pngBytes = [Ctools.ShellThumbnail]::GetPngBytes($FilePath, 280)
-    } catch {}
+    if (-not $isXcfGz) {
+        try {
+            Initialize-ShellThumbnailHelper
+            $pngBytes = [Ctools.ShellThumbnail]::GetPngBytes($FilePath, 280)
+        } catch {}
+    }
 
-    # Stufe 2: Ghostscript-Fallback für PDFs (falls PowerToys-Thumbnail nicht verfügbar)
+    # Stufe 2a: Ghostscript-Fallback für PDFs (falls PowerToys-Thumbnail nicht verfügbar)
     if ($null -eq $pngBytes -and $ext -eq '.pdf') {
         $gs = Get-HostGhostscriptExe
         if ($gs) {
@@ -1966,6 +1983,28 @@ function Get-FilePreviewImage {
                 $psi.CreateNoWindow = $true
                 $p = [System.Diagnostics.Process]::Start($psi)
                 [void]$p.WaitForExit(5000)
+                if ([System.IO.File]::Exists($tmpPng) -and (Get-Item -LiteralPath $tmpPng).Length -gt 0) {
+                    $pngBytes = [System.IO.File]::ReadAllBytes($tmpPng)
+                }
+            } catch {} finally {
+                if ([System.IO.File]::Exists($tmpPng)) { Remove-Item -LiteralPath $tmpPng -Force -ErrorAction SilentlyContinue }
+            }
+        }
+    }
+
+    # Stufe 2b: ImageMagick-Fallback für .xcf, .xcf.gz und .psd
+    if ($null -eq $pngBytes -and ($isXcfGz -or $ext -in @('.xcf', '.psd'))) {
+        $magick = Get-HostMagickExe
+        if ($magick) {
+            $tmpPng = Join-Path ([System.IO.Path]::GetTempPath()) ('ctools_imprev_' + [Guid]::NewGuid().ToString('N') + '.png')
+            try {
+                $psi = New-Object System.Diagnostics.ProcessStartInfo
+                $psi.FileName = $magick
+                $psi.Arguments = '"' + $FilePath + '" -background white -alpha remove -flatten -thumbnail 280x280 "' + $tmpPng + '"'
+                $psi.UseShellExecute = $false
+                $psi.CreateNoWindow = $true
+                $p = [System.Diagnostics.Process]::Start($psi)
+                [void]$p.WaitForExit(8000)
                 if ([System.IO.File]::Exists($tmpPng) -and (Get-Item -LiteralPath $tmpPng).Length -gt 0) {
                     $pngBytes = [System.IO.File]::ReadAllBytes($tmpPng)
                 }
