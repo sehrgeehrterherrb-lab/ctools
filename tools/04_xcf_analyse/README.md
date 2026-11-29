@@ -1,36 +1,32 @@
 # ctools-Modul: 04_xcf_analyse (Eigenes Unterprojekt)
 
-Du arbeitest **isoliert** am ctools-Modul `04_xcf_analyse` (XCF-Inspektor & verlustfreier `.xcf.gz`-Kompressor).
+Du arbeitest **isoliert** am ctools-Modul `04_xcf_analyse` (XCF-Schnellinspektor, GIMP-3-Console-Reparatur & Multi-Format-Export).
 
 ## Grenzen & Leitlinien
 - **Nur diesen Ordner bearbeiten:** Die Host-GUI (`../../ctools.ps1`) und andere Module liegen außerhalb deines Zuständigkeitsbereichs und werden hier **nicht** verändert.
-- **Technik:** Windows PowerShell 5.1 nativ (keine externen Runtimes, kein GIMP-CLI-Zwang), KISS-Prinzip.
+- **Kein Auto-Scan beim Öffnen:** `tool.json` besitzt bewusst **kein** `onActivateAction` – die Suche startet erst per Klick auf `XCF scannen`.
+- **Technik & goldene XCF-Regel:**
+  - **Auslesen (Schnellanalyse):** Windows PowerShell 5.1 + eingebetteter C#-Stream-Parser (`xcf_reader.cs`) – liest Header, Farbprofil, DPI, Kompression sowie alle Ebenen (inkl. Gruppen, Textebenen, Übergrößen und 100 %-Transparenz-Prüfung) in wenigen Millisekunden pro Datei ohne GIMP-Start.
+  - **Schreiben & Exportieren:** **Ausschließlich über `gimp-console-3.x.exe`** (`gimp_engine.py`, Python-Fu 3) – niemals mit Drittanbieter-Tools (wie ImageMagick) in XCF-Dateien schreiben!
+  - **Container-Komprimierung (`.xcf` ↔ `.xcf.gz`):** 100 % verlustfreier Gzip-Stream mit verbindlicher **SHA-256-Gegenprüfung** vor optionalem Löschen des Originals.
+- **Produktiv-Root:** `C:\Users\carme\Desktop\Bildbearbeitung`
 - **★ print24-Regeln (immer deutlich hervorheben):**
-  - Für GIMP-Master-Vorlagen **16-Bit Ganzzahl (Integer)** empfehlen (32-Bit als Warnung markieren).
+  - Für GIMP-Master-Vorlagen **16-Bit Ganzzahl (Integer)** empfehlen (> 16-Bit als Warnung markieren).
   - Erst im letzten Export-Schritt für die Druckerei (**★ print24**) auf **8-Bit** + CMYK (`ISO Coated v2`) + mind. **300 dpi** + **2 mm Beschnitt** herunterrechnen.
-  - Druckformate (inkl. 2 mm Beschnitt bei 300 dpi): Klappkarte A6 offen `214×152 mm` (`2528×1795 px`), Geschenkanhänger rechteckig `89×59 mm` (`1051×697 px`), rund `46×46 mm` (`543×543 px`).
-- **Datensicherheit:** Originale `.xcf` niemals ohne vorherige **SHA-256-Gegenprüfung** (Entpack-Stream == Original-Hash) löschen; bestehende Zieldateien nicht überschreiben.
-- **Git:** `git add .` / `git commit` / `git push` funktionieren direkt aus diesem Ordner heraus (Repo liegt im Hauptordner `ctools`). Vor größeren Änderungen ggf. kurz `git log -n 5 --oneline .` prüfen.
+  - Druckformate (inkl. 2 mm Beschnitt bei 300 dpi): Klappkarte A6 offen `214×152 mm` (`2528×1795 px`), Postkarte/A6 geschlossen `109×152 mm` (`1287×1795 px`), Lesezeichen `56×152 mm` (`661×1795 px`), Geschenkanhänger rechteckig `89×59 mm` (`1051×697 px`), rund `46×46 mm` (`543×543 px`).
+- **Datensicherheit:** Änderungen über `gimp-console` schreiben immer zuerst in eine temporäre Datei, prüfen die XCF-Signatur und legen standardmäßig ein `.bak`-Backup an (sofern nicht explizit abgewählt). Exporte überschreiben keine bestehenden Dateien ungefragt.
+- **Git:** `git add .` / `git commit` / `git push` funktionieren direkt aus diesem Ordner heraus (Repo liegt im Hauptordner `ctools`).
 
-## Aktuelle Dateien
-- `tool.json` – Deklarative Ribbon-Definition für die Host-GUI.
-- `run.ps1` – XCF-Binärparser (`.xcf` & `.xcf.gz`: Maße, Farbtiefe, Kompression, Ebenenanzahl, ausgeblendete & übergroße Ebenen), Diagnose-Bewertung (`_details`) und `.xcf` ↔ `.xcf.gz` mit SHA-256.
-
-## Plugin-API Kurzreferenz (Host ↔ Modul)
-- **Aufruf durch Host:** `powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File run.ps1 -ContextFile <temp.json>`
-- **Input (`ContextFile` UTF-8 JSON):** `action`, `workingDir`, `toolDir`, `params` (Werte aus `tool.json`), `selectedItems` (`[{key, checked, row}]`), `allItems`.
-- **Output (`stdout`, UTF-8 JSON-Lines via `ConvertTo-Json -Depth 10 -Compress`):**
-  - `{"type":"stats","items":[{"label","value","sub","tone":"normal|ok|warn|danger"}]}`
-  - `{"type":"table","selectable":true,"keyField":"Path","columns":[{"field","header","width","editable","sortField","type"}],"rows":[{"...","_checked":true,"_rowTone":"junction|ok|warn","_details":{"title","items":[{"label","value","tone","explain"}],"actions":[{"label","type":"openFile"|"action":"...","style":"primary|accent","confirm":"..."}]}}]}`
-  - `{"type":"progress","percent":0..100|"(-1)","text":"..."}`
-  - `{"type":"log","level":"info|ok|warn|error","text":"..."}`
-  - `{"type":"message","level":"info|warn|error","title":"...","text":"..."}`
-  - `{"type":"refresh"}`
-- **`tool.json` Controls:** `button` (`style`: `default|primary|accent|danger`, `requiresSelection`, `confirm`), `number`, `text`, `folder` (`default:"{workingDir}"`), `select` (`options` oder `optionsFrom`), `checkbox`.
+## Dateien im Modul
+- `tool.json` – Deklarative Ribbon-Definition (Suche, Batch-Pflege via GIMP Console, Multi-Export-Profile).
+- `run.ps1` – PowerShell-5.1-Einstiegspunkt, Bewertungs-/Diagnoselogik (`_details`), Einzeldatei-Aktionen & `.xcf` ↔ `.xcf.gz` (SHA-256).
+- `xcf_reader.cs` – Schneller, typsicherer C#-Binärparser (`CToolsXcf.XcfReader`) inkl. Parallel-Batch-Scan, ICC-Profilnamen, DPI, Ebenen-Übergrößen und Tile-Alpha-Prüfung für komplett leere Ebenen.
+- `gimp_engine.py` – Modulare GIMP-3-Headless-Engine (Python-Fu) für Ebenen-Zuschnitt auf Bildgröße, Löschen leerer Ebenen/Gruppen, Farbtiefe + ICC-Profil, DPI-Änderung und Multi-Export.
+- `export_profiles.json` – Erweiterbare Export-Profile (einmal XCF öffnen → mehrere Formate/Auflösungen/Farbprofile wie ★ print24 CMYK-TIFF, PDF, JPG, PNG, WebP in einem Rutsch exportieren).
 
 ## Eigenständig testen (ohne GUI)
 ```powershell
-@{ action='ScanXcf'; workingDir='C:\Test\ctools_quelle'; toolDir=(Get-Location).Path; params=@{ includeSubfolders=$true; deleteOriginal=$false }; selectedItems=@() } | ConvertTo-Json | Set-Content .\test_ctx.json -Encoding UTF8
+@{ action='ScanXcf'; workingDir='C:\Users\carme\Desktop\Bildbearbeitung\0 print 24 Vorlagen'; toolDir=(Get-Location).Path; params=@{ includeSubfolders=$true; deleteOriginal=$false }; selectedItems=@() } | ConvertTo-Json | Set-Content .\test_ctx.json -Encoding UTF8
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -ContextFile .\test_ctx.json
 Remove-Item .\test_ctx.json -Force
 ```

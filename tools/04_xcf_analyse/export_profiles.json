@@ -1,0 +1,178 @@
+{
+  "profiles": [
+    {
+      "id": "kombi_print_social",
+      "label": "Kombi-Paket: ★ print24 CMYK-TIFF + Social JPG & WebP",
+      "description": "Öffnet die XCF einmal und exportiert gleichzeitig die fertige ★ print24 Druckdatei (CMYK ISO Coated v2, 8-Bit, 300 dpi) sowie skalierte Social-Media-Versionen (JPG 2048 px + WebP 1080 px in sRGB).",
+      "targets": [
+        {
+          "suffix": "_print24_cmyk",
+          "format": "tiff",
+          "subfolder": "Export/Druck_print24",
+          "dpi": 300,
+          "bit_depth": 8,
+          "flatten": true,
+          "color_mode": "cmyk_isocoated_v2",
+          "tiff_compression": "lzw"
+        },
+        {
+          "suffix": "_social_2048",
+          "format": "jpg",
+          "subfolder": "Export/Social_Media",
+          "max_long_side": 2048,
+          "dpi": 72,
+          "bit_depth": 8,
+          "flatten": true,
+          "color_mode": "srgb",
+          "quality": 92
+        },
+        {
+          "suffix": "_web_1080",
+          "format": "webp",
+          "subfolder": "Export/Social_Media",
+          "max_long_side": 1080,
+          "dpi": 72,
+          "bit_depth": 8,
+          "flatten": true,
+          "color_mode": "srgb",
+          "quality": 88
+        }
+      ]
+    },
+    {
+      "id": "print24_cmyk_tiff",
+      "label": "★ print24 Druckerei: CMYK-TIFF (ISO Coated v2, 8-Bit, 300 dpi)",
+      "description": "Druckfertiges CMYK-TIFF (LZW verlustfrei, 8-Bit, 300 dpi, eingebettetes ISO Coated v2 Profil) gemäß ★ print24 Vorgaben.",
+      "targets": [
+        {
+          "suffix": "_print24_cmyk",
+          "format": "tiff",
+          "subfolder": "Export/Druck_print24",
+          "dpi": 300,
+          "bit_depth": 8,
+          "flatten": true,
+          "color_mode": "cmyk_isocoated_v2",
+          "tiff_compression": "lzw"
+        }
+      ]
+    },
+    {
+      "id": "print24_pdf_jpg",
+      "label": "★ print24 Druck-PDF + Kontroll-JPG (8-Bit, 300 dpi)",
+      "description": "Erzeugt ein flaches Druck-PDF bei 300 dpi (kombinierbar mit PDF2CMYK / Sammeldruck) plus ein kompaktes Kontroll-JPG.",
+      "targets": [
+        {
+          "suffix": "_print24",
+          "format": "pdf",
+          "subfolder": "Export/Druck_print24",
+          "dpi": 300,
+          "bit_depth": 8,
+          "flatten": true,
+          "color_mode": "srgb"
+        },
+        {
+          "suffix": "_kontrolle",
+          "format": "jpg",
+          "subfolder": "Export/Druck_print24",
+          "max_long_side": 1600,
+          "dpi": 150,
+          "bit_depth": 8,
+          "flatten": true,
+          "color_mode": "srgb",
+          "quality": 90
+        }
+      ]
+    },
+    {
+      "id": "social_multi",
+      "label": "Social-Media Multi-Pack (JPG 2048 px + WebP 1080 px + PNG transparent)",
+      "description": "Exportiert in einem Rutsch Feed-JPG (2048 px), kompaktes WebP (1080 px) und transparentes PNG (2048 px) in sRGB.",
+      "targets": [
+        {
+          "suffix": "_feed_2048",
+          "format": "jpg",
+          "subfolder": "Export/Social_Media",
+          "max_long_side": 2048,
+          "dpi": 72,
+          "bit_depth": 8,
+          "flatten": true,
+          "color_mode": "srgb",
+          "quality": 92
+        },
+        {
+          "suffix": "_web_1080",
+          "format": "webp",
+          "subfolder": "Export/Social_Media",
+          "max_long_side": 1080,
+          "dpi": 72,
+          "bit_depth": 8,
+          "flatten": true,
+          "color_mode": "srgb",
+          "quality": 88
+        },
+        {
+          "suffix": "_transparent_2048",
+          "format": "png",
+          "subfolder": "Export/Social_Media",
+          "max_long_side": 2048,
+          "dpi": 72,
+          "bit_depth": 8,
+          "flatten": false,
+          "color_mode": "srgb"
+        }
+      ]
+    },
+    {
+      "id": "fineart_print",
+      "label": "Rahmen-Print / Fine-Art (16-Bit TIFF LZW + PNG, 300 dpi, sRGB)",
+      "description": "Hochwertiger Kunstdruck-Export zum Rahmen: volle Auflösung, 16-Bit Farbtiefe ohne Tonwertabrisse, 300 dpi.",
+      "targets": [
+        {
+          "suffix": "_fineart_16bit",
+          "format": "tiff",
+          "subfolder": "Export/FineArt_Prints",
+          "dpi": 300,
+          "bit_depth": 16,
+          "flatten": true,
+          "color_mode": "srgb",
+          "tiff_compression": "lzw"
+        },
+        {
+          "suffix": "_fineart_16bit",
+          "format": "png",
+          "subfolder": "Export/FineArt_Prints",
+          "dpi": 300,
+          "bit_depth": 16,
+          "flatten": false,
+          "color_mode": "srgb"
+        }
+      ]
+    },
+    {
+      "id": "freisteller_png",
+      "label": "Freisteller / Merch / RedBubble (PNG + WebP Lossless transparent)",
+      "description": "Exportiert freigestellte Motive mit vollem Alphakanal (Transparenz) in Originalauflösung als PNG und verlustfreies WebP.",
+      "targets": [
+        {
+          "suffix": "_freigestellt",
+          "format": "png",
+          "subfolder": "Export/Freisteller",
+          "dpi": 300,
+          "bit_depth": 8,
+          "flatten": false,
+          "color_mode": "srgb"
+        },
+        {
+          "suffix": "_freigestellt",
+          "format": "webp",
+          "subfolder": "Export/Freisteller",
+          "dpi": 300,
+          "bit_depth": 8,
+          "flatten": false,
+          "color_mode": "srgb",
+          "webp_lossless": true
+        }
+      ]
+    }
+  ]
+}

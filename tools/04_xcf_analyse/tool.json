@@ -1,9 +1,8 @@
 {
   "id": "xcf_analyse",
   "title": "XCF-Analyse",
-  "description": "Analysiert GIMP-Dateien (.xcf / .xcf.gz) ohne GIMP-Start auf 32-Bit-Ausreißer, übergroße/versteckte Ebenen, ★ print24 Druckmaße und komprimiert verlustfrei nach .xcf.gz.",
+  "description": "Schnellanalyse für GIMP-3-Dateien (.xcf / .xcf.gz) auf 32-Bit, übergroße & komplett leere Ebenen, ungenügende Kompression, DPI & ★ print24 Maße – inkl. GIMP-Console-Reparatur & Multi-Export-Profilen.",
   "script": "run.ps1",
-  "onActivateAction": "ScanXcf",
   "ribbon": [
     {
       "group": "Suche",
@@ -19,38 +18,146 @@
           "id": "btnScan",
           "label": "XCF scannen",
           "action": "ScanXcf",
-          "tooltip": "Alle .xcf und .xcf.gz im aktuellen Ordner (und Unterordnern) analysieren"
+          "style": "primary",
+          "tooltip": "Startet die Schnellanalyse im aktuellen Ordner (kein automatischer Start beim Öffnen)"
         }
       ]
     },
     {
-      "group": "Verlustfreie Komprimierung (.xcf.gz)",
+      "group": "XCF-Pflege & Reparatur (Batch via GIMP Console)",
       "controls": [
         {
           "type": "checkbox",
           "id": "deleteOriginal",
-          "label": "Original nach SHA-256-Prüfung löschen",
+          "label": "Original/.bak nach Prüfung löschen",
           "default": false
+        },
+        {
+          "type": "select",
+          "id": "targetPrecision",
+          "label": "Farbtiefe:",
+          "width": 205,
+          "default": "u16_non_linear",
+          "options": [
+            { "value": "u16_non_linear", "label": "16-Bit Ganzzahl (Master empfohlen)" },
+            { "value": "u16_linear",     "label": "16-Bit Linear" },
+            { "value": "u8_non_linear",  "label": "8-Bit Ganzzahl" },
+            { "value": "keep",           "label": "Unverändert lassen" }
+          ]
+        },
+        {
+          "type": "select",
+          "id": "targetProfile",
+          "label": "Profil:",
+          "width": 155,
+          "default": "keep",
+          "options": [
+            { "value": "keep",        "label": "Profil behalten" },
+            { "value": "srgb",        "label": "Standard sRGB" },
+            { "value": "adobe_rgb",   "label": "Adobe RGB (1998)" },
+            { "value": "srgb_linear", "label": "Linear sRGB" }
+          ]
+        },
+        {
+          "type": "number",
+          "id": "targetDpi",
+          "label": "DPI:",
+          "default": 300,
+          "min": 72,
+          "max": 2400,
+          "width": 65
+        },
+        {
+          "type": "button",
+          "id": "btnBatchPrecision",
+          "label": "Farbtiefe/Profil setzen",
+          "action": "BatchChangePrecision",
+          "style": "primary",
+          "requiresSelection": true,
+          "tooltip": "Ausgewählte XCFs per GIMP 3 Console auf die gewählte Farbtiefe und das Farbprofil umstellen",
+          "confirm": "Ausgewählte XCF-Dateien per GIMP Console auf die gewählte Farbtiefe / das Farbprofil umstellen?"
+        },
+        {
+          "type": "button",
+          "id": "btnBatchCrop",
+          "label": "Ebenen zuschneiden",
+          "action": "CropLayersBatch",
+          "requiresSelection": true,
+          "tooltip": "Überstehende Ebenen (ohne Text-/Gruppenverlust) per GIMP Console exakt auf Leinwandgröße zuschneiden",
+          "confirm": "Überstehende Ebenen in den ausgewählten XCF-Dateien per GIMP Console auf Bildgröße zuschneiden?"
+        },
+        {
+          "type": "button",
+          "id": "btnBatchEmpty",
+          "label": "Leere Ebenen löschen",
+          "action": "DeleteEmptyLayersBatch",
+          "requiresSelection": true,
+          "tooltip": "100 % transparente Ebenen und leere Ebenengruppen per GIMP Console entfernen",
+          "confirm": "Komplett leere Ebenen/Gruppen in den ausgewählten XCF-Dateien per GIMP Console löschen?"
+        },
+        {
+          "type": "button",
+          "id": "btnBatchDpi",
+          "label": "DPI setzen",
+          "action": "SetDpiBatch",
+          "requiresSelection": true,
+          "tooltip": "Druckauflösung (DPI) ohne Neuberechnung der Pixel in den ausgewählten XCF-Dateien setzen",
+          "confirm": "Druckauflösung (DPI) in den ausgewählten XCF-Dateien per GIMP Console setzen?"
         },
         {
           "type": "button",
           "id": "btnCompress",
-          "label": "Auswahl → .xcf.gz",
+          "label": "→ .xcf.gz",
           "action": "CompressBatch",
-          "style": "primary",
           "requiresSelection": true,
-          "tooltip": "Ausgewählte .xcf-Dateien 100 % verlustfrei (SHA-256 geprüft) als .xcf.gz speichern",
-          "confirm": "Ausgewählte .xcf-Dateien verlustfrei nach .xcf.gz komprimieren?"
+          "tooltip": "Ausgewählte .xcf-Dateien 100 % verlustfrei (SHA-256 geprüft) als .xcf.gz komprimieren",
+          "confirm": "Ausgewählte .xcf-Dateien verlustfrei (SHA-256 geprüft) nach .xcf.gz komprimieren?"
         },
         {
           "type": "button",
           "id": "btnDecompress",
-          "label": "Auswahl → .xcf entpacken",
+          "label": "→ .xcf",
           "action": "DecompressBatch",
-          "style": "accent",
           "requiresSelection": true,
           "tooltip": "Ausgewählte .xcf.gz-Dateien wieder als normale .xcf entpacken",
           "confirm": "Ausgewählte .xcf.gz-Dateien wieder nach .xcf entpacken?"
+        }
+      ]
+    },
+    {
+      "group": "Multi-Export (Profile)",
+      "controls": [
+        {
+          "type": "select",
+          "id": "exportProfile",
+          "label": "Export-Profil:",
+          "width": 285,
+          "default": "kombi_print_social",
+          "options": [
+            { "value": "kombi_print_social", "label": "Kombi: ★ print24 CMYK-TIFF + Social JPG & WebP" },
+            { "value": "print24_cmyk_tiff",  "label": "★ print24 Druckerei: CMYK-TIFF (ISO Coated v2)" },
+            { "value": "print24_pdf_jpg",    "label": "★ print24 Druck-PDF + Kontroll-JPG (300 dpi)" },
+            { "value": "social_multi",       "label": "Social-Media-Paket (JPG 2048 + WebP + PNG)" },
+            { "value": "fineart_print",      "label": "Rahmen-Print / Fine-Art (16-Bit TIFF + PNG)" },
+            { "value": "freisteller_png",    "label": "Freisteller / Merch (PNG + WebP transparent)" }
+          ]
+        },
+        {
+          "type": "folder",
+          "id": "exportDir",
+          "label": "Ziel (leer=neben XCF):",
+          "default": "",
+          "width": 175
+        },
+        {
+          "type": "button",
+          "id": "btnExportBatch",
+          "label": "Auswahl exportieren",
+          "action": "ExportBatch",
+          "style": "accent",
+          "requiresSelection": true,
+          "tooltip": "Öffnet jede ausgewählte XCF einmal in GIMP Console und exportiert alle Zielformate des gewählten Profils",
+          "confirm": "Ausgewählte XCF-Dateien mit dem gewählten Export-Profil exportieren?"
         }
       ]
     }

@@ -1,9 +1,11 @@
 ﻿#requires -Version 5.1
 <#
-ctools Modul: XCF-Analyse & verlustfreie Gzip-Komprimierung
-Liest XCF-Binärheader (inkl. Farbtiefe, Kompression, Ebenenanzahl, unsichtbare & übergroße Ebenen)
-direkt ohne GIMP-Start aus, liefert verständliche Handlungsempfehlungen (inkl. ★ print24 Bezug)
-und komprimiert/entpackt .xcf <-> .xcf.gz mit SHA-256-Verifizierung.
+ctools Modul: 04_xcf_analyse
+- Schneller, typsicherer XCF-Binärinspektor (CToolsXcf.XcfReader in xcf_reader.cs):
+  Prüft Farbtiefe, Farbprofil, DPI, Kompression (mit Größen-Schwellenwert),
+  übergroße Ebenen, 100 % leere Ebenen/Gruppen, ausgeblendete Ebenen & ★ print24 Druckmaße.
+- Alle schreibenden XCF-Änderungen & Exporte laufen ausschließlich über GIMP 3 Console (gimp_engine.py).
+- Verlustfreie Container-Komprimierung (.xcf <-> .xcf.gz) mit verbindlicher SHA-256-Gegenprüfung.
 #>
 
 param(
@@ -14,6 +16,8 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 function Send-Event {
     param([hashtable]$Payload)
@@ -33,312 +37,636 @@ function Send-Progress {
 
 function Format-Bytes {
     param([long]$Bytes)
-    if ($Bytes -ge 1GB) { return ('{0:N2} GB' -f ($Bytes / 1GB)) }
-    if ($Bytes -ge 1MB) { return ('{0:N1} MB' -f ($Bytes / 1MB)) }
-    if ($Bytes -ge 1KB) { return ('{0:N0} KB' -f ($Bytes / 1KB)) }
-    return "$Bytes B"
+    $abs = [Math]::Abs($Bytes)
+    $sign = if ($Bytes -lt 0) { '-' } else { '' }
+    if ($abs -ge 1GB) { return ('{0}{1:N2} GB' -f $sign, ($abs / 1GB)) }
+    if ($abs -ge 1MB) { return ('{0}{1:N1} MB' -f $sign, ($abs / 1MB)) }
+    if ($abs -ge 1KB) { return ('{0}{1:N0} KB' -f $sign, ($abs / 1KB)) }
+    return "$sign$abs B"
 }
 
-function Read-UInt32BE {
-    param([byte[]]$b, [int]$off)
-    return ([uint32]$b[$off] -shl 24) -bor ([uint32]$b[$off + 1] -shl 16) -bor ([uint32]$b[$off + 2] -shl 8) -bor [uint32]$b[$off + 3]
-}
-
-function Read-UInt64BE {
-    param([byte[]]$b, [int]$off)
-    [uint64]$hi = Read-UInt32BE $b $off
-    [uint64]$lo = Read-UInt32BE $b ($off + 4)
-    return ($hi -shl 32) -bor $lo
-}
-
-function Read-ExactBytes {
-    param([System.IO.Stream]$Stream, [int]$Count)
-    $buf = New-Object byte[] $Count
-    $readTotal = 0
-    while ($readTotal -lt $Count) {
-        $n = $Stream.Read($buf, $readTotal, $Count - $readTotal)
-        if ($n -le 0) { break }
-        $readTotal += $n
+function Ensure-XcfReaderLoaded {
+    if (-not ('CToolsXcf.XcfReader' -as [type])) {
+        $csPath = Join-Path $ScriptDir 'xcf_reader.cs'
+        if (-not (Test-Path -LiteralPath $csPath)) {
+            throw "Parser-Quelldatei fehlt: $csPath"
+        }
+        $csCode = [System.IO.File]::ReadAllText($csPath, [System.Text.Encoding]::UTF8)
+        Add-Type -TypeDefinition $csCode -Language CSharp
     }
-    return [pscustomobject]@{ Bytes = $buf; Count = $readTotal }
 }
 
-function Get-Print24FormatHint {
-    param([int]$WidthPx, [int]$HeightPx)
-    if ($WidthPx -le 0 -or $HeightPx -le 0) { return '' }
-    $wMm = [Math]::Round($WidthPx * 25.4 / 300.0, 1)
-    $hMm = [Math]::Round($HeightPx * 25.4 / 300.0, 1)
-    $longSide  = [Math]::Max($wMm, $hMm)
-    $shortSide = [Math]::Min($wMm, $hMm)
-
-    $match = ''
-    if ([Math]::Abs($longSide - 214) -le 2.5 -and [Math]::Abs($shortSide - 152) -le 2.5) {
-        $match = ' (passt exakt zu ★ print24 Klappkarte A6 offen inkl. 2 mm Beschnitt)'
-    } elseif ([Math]::Abs($longSide - 89) -le 2.0 -and [Math]::Abs($shortSide - 59) -le 2.0) {
-        $match = ' (passt exakt zu ★ print24 Geschenkanhänger 85×55 mm inkl. 2 mm Beschnitt)'
-    } elseif ([Math]::Abs($longSide - 46) -le 2.0 -and [Math]::Abs($shortSide - 46) -le 2.0) {
-        $match = ' (passt exakt zu ★ print24 Geschenkanhänger Ø 42 mm inkl. 2 mm Beschnitt)'
+function Find-GimpConsole {
+    if ($env:GIMP3_CONSOLE -and (Test-Path -LiteralPath $env:GIMP3_CONSOLE)) {
+        return $env:GIMP3_CONSOLE
     }
-    return "$wMm × $hMm mm bei 300 dpi$match"
-}
 
-function Inspect-XcfFile {
-    param([System.IO.FileInfo]$File)
+    $candidates = New-Object 'System.Collections.Generic.List[string]'
+    $roots = New-Object 'System.Collections.Generic.List[string]'
+    if ($env:LOCALAPPDATA) { [void]$roots.Add((Join-Path $env:LOCALAPPDATA 'Programs')) }
+    [void]$roots.Add('C:\Program Files')
+    [void]$roots.Add('C:\Program Files (x86)')
 
-    $isGz = $File.Name.EndsWith('.xcf.gz', [System.StringComparison]::OrdinalIgnoreCase)
-    $w = 0; $h = 0; $verNum = 0
-    $precCode = 150; $precText = '8-bit'; $is32Bit = $false; $is16Bit = $false
-    $compCode = -1; $compText = if ($isGz) { 'Gzip (.xcf.gz)' } else { 'unbekannt' }
-    $layerCount = -1; $hiddenLayers = 0; $oversizedLayers = 0; $maxLayerW = 0; $maxLayerH = 0
+    if (Test-Path -LiteralPath 'C:\Users') {
+        Get-ChildItem -LiteralPath 'C:\Users' -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            $p = Join-Path $_.FullName 'AppData\Local\Programs'
+            if ((Test-Path -LiteralPath $p) -and (-not $roots.Contains($p))) {
+                [void]$roots.Add($p)
+            }
+        }
+    }
 
-    try {
-        $fs = [System.IO.File]::Open($File.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
-        try {
-            $stream = if ($isGz) { New-Object System.IO.Compression.GZipStream($fs, [System.IO.Compression.CompressionMode]::Decompress, $true) } else { $fs }
-            try {
-                # Header + Image-Properties einlesen (bis 64 KB reicht für nahezu alle XCF-Header)
-                $res = Read-ExactBytes -Stream $stream -Count 65536
-                $hdr = $res.Bytes; $n = $res.Count
-                if ($n -ge 26) {
-                    $magic = [System.Text.Encoding]::ASCII.GetString($hdr, 0, 13)
-                    if ($magic.StartsWith('gimp xcf')) {
-                        if ($magic -match 'v(\d{3})') { $verNum = [int]$Matches[1] }
-                        $w = [int](Read-UInt32BE $hdr 14)
-                        $h = [int](Read-UInt32BE $hdr 18)
-                        $off = 26
-                        if ($verNum -ge 4 -and $n -ge 30) {
-                            $precCode = [int](Read-UInt32BE $hdr 26)
-                            $off = 30
-                            switch ($precCode) {
-                                100 { $precText = '8-bit linear' }
-                                150 { $precText = '8-bit gamma' }
-                                200 { $precText = '16-bit int'; $is16Bit = $true }
-                                250 { $precText = '16-bit int'; $is16Bit = $true }
-                                300 { $precText = '32-bit int'; $is32Bit = $true }
-                                350 { $precText = '32-bit int'; $is32Bit = $true }
-                                500 { $precText = '16-bit float'; $is16Bit = $true }
-                                550 { $precText = '16-bit float'; $is16Bit = $true }
-                                600 { $precText = '32-bit float'; $is32Bit = $true }
-                                650 { $precText = '32-bit float'; $is32Bit = $true }
-                                700 { $precText = '64-bit float'; $is32Bit = $true }
-                                750 { $precText = '64-bit float'; $is32Bit = $true }
-                                default { $precText = "Code $precCode" }
-                            }
-                        } else {
-                            $precText = '8-bit'
-                        }
-
-                        # Image-Properties bis PROP_END (0)
-                        while (($off + 8) -le $n) {
-                            $pType = [int](Read-UInt32BE $hdr $off)
-                            $pLen  = [int](Read-UInt32BE $hdr ($off + 4))
-                            $off += 8
-                            if ($pType -eq 0) { break }
-                            if ($pType -eq 17 -and $pLen -ge 1 -and $off -lt $n) {
-                                $compCode = [int]$hdr[$off]
-                                if (-not $isGz) {
-                                    $compText = switch ($compCode) { 0 { 'Keine' }; 1 { 'RLE' }; 2 { 'zlib' }; default { "($compCode)" } }
-                                }
-                            }
-                            if ($pLen -lt 0 -or ($off + $pLen) -gt $n) { break }
-                            $off += $pLen
-                        }
-
-                        # Ebenen-Pointer auslesen (bei unkomprimiertem .xcf direkt per Seek -> < 1 ms!)
-                        if (-not $isGz) {
-                            $ptrSize = if ($verNum -ge 11) { 8 } else { 4 }
-                            $layerOffsets = New-Object 'System.Collections.Generic.List[long]'
-                            while (($off + $ptrSize) -le $n) {
-                                $ptr = if ($ptrSize -eq 8) { [long](Read-UInt64BE $hdr $off) } else { [long](Read-UInt32BE $hdr $off) }
-                                $off += $ptrSize
-                                if ($ptr -eq 0) { break }
-                                if ($ptr -gt 0 -and $ptr -lt $File.Length) { [void]$layerOffsets.Add($ptr) }
-                                if ($layerOffsets.Count -ge 200) { break }
-                            }
-                            $layerCount = $layerOffsets.Count
-                            $canvasArea = [double][Math]::Max(1, ([long]$w * [long]$h))
-                            foreach ($lOff in $layerOffsets) {
-                                try {
-                                    [void]$fs.Seek($lOff, [System.IO.SeekOrigin]::Begin)
-                                    $lRes = Read-ExactBytes -Stream $fs -Count 512
-                                    if ($lRes.Count -ge 16) {
-                                        $lb = $lRes.Bytes
-                                        $lw = [int](Read-UInt32BE $lb 0)
-                                        $lh = [int](Read-UInt32BE $lb 4)
-                                        $nameLen = [int](Read-UInt32BE $lb 12)
-                                        if ($lw -gt $maxLayerW) { $maxLayerW = $lw }
-                                        if ($lh -gt $maxLayerH) { $maxLayerH = $lh }
-                                        if (([double]$lw * [double]$lh) -gt ($canvasArea * 1.5)) {
-                                            $oversizedLayers++
-                                        }
-                                        # Layer-Properties nach dem Namen prüfen (PROP_VISIBLE = 8)
-                                        $lo = 16 + $nameLen
-                                        while (($lo + 8) -le $lRes.Count) {
-                                            $lt = [int](Read-UInt32BE $lb $lo)
-                                            $ll = [int](Read-UInt32BE $lb ($lo + 4))
-                                            $lo += 8
-                                            if ($lt -eq 0) { break }
-                                            if ($lt -eq 8 -and $ll -ge 4 -and ($lo + 4) -le $lRes.Count) {
-                                                $vis = [int](Read-UInt32BE $lb $lo)
-                                                if ($vis -eq 0) { $hiddenLayers++ }
-                                            }
-                                            if ($ll -lt 0 -or ($lo + $ll) -gt $lRes.Count) { break }
-                                            $lo += $ll
-                                        }
-                                    }
-                                } catch {}
-                            }
-                        }
+    foreach ($r in $roots) {
+        if (-not (Test-Path -LiteralPath $r)) { continue }
+        Get-ChildItem -LiteralPath $r -Directory -Filter 'GIMP*' -ErrorAction SilentlyContinue | ForEach-Object {
+            $binDir = Join-Path $_.FullName 'bin'
+            if (Test-Path -LiteralPath $binDir) {
+                Get-ChildItem -LiteralPath $binDir -File -Filter 'gimp-console*.exe' -ErrorAction SilentlyContinue | ForEach-Object {
+                    if (-not $candidates.Contains($_.FullName)) {
+                        [void]$candidates.Add($_.FullName)
                     }
                 }
-            } finally {
-                if ($isGz -and $null -ne $stream) { $stream.Dispose() }
             }
-        } finally {
-            $fs.Dispose()
         }
-    } catch {}
+    }
 
-    # --- Bewertung & verständliche Handlungsempfehlungen ---
+    $cmd = Get-Command 'gimp-console-3*.exe', 'gimp-console.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd -and $cmd.Source -and (-not $candidates.Contains($cmd.Source))) {
+        [void]$candidates.Add($cmd.Source)
+    }
+
+    # Prefer gimp-console-3.x.exe highest version
+    $best = $candidates |
+        Sort-Object {
+            if ($_.EndsWith('gimp-console-3.exe', [System.StringComparison]::OrdinalIgnoreCase)) { 2 }
+            elseif ($_ -match 'gimp-console-3\.\d+\.exe$') { 3 }
+            else { 1 }
+        } -Descending |
+        Select-Object -First 1
+
+    if (-not $best) {
+        throw "GIMP 3 Console (gimp-console-3.exe) wurde auf diesem System nicht gefunden. Bitte GIMP 3 installieren oder Umgebungsvariable GIMP3_CONSOLE setzen."
+    }
+    return $best
+}
+
+function Get-Print24FormatInfo {
+    param([int]$WidthPx, [int]$HeightPx, [double]$DpiX, [bool]$HasResolution)
+    if ($WidthPx -le 0 -or $HeightPx -le 0) {
+        return [pscustomobject]@{ Text = ''; MatchName = '' }
+    }
+    $wMm300 = [Math]::Round($WidthPx * 25.4 / 300.0, 1)
+    $hMm300 = [Math]::Round($HeightPx * 25.4 / 300.0, 1)
+    $longSide  = [Math]::Max($wMm300, $hMm300)
+    $shortSide = [Math]::Min($wMm300, $hMm300)
+
+    $matchName = ''
+    if ([Math]::Abs($longSide - 214) -le 2.5 -and [Math]::Abs($shortSide - 152) -le 2.5) {
+        $matchName = '★ print24 Klappkarte A6 offen (inkl. 2 mm Beschnitt)'
+    } elseif ([Math]::Abs($longSide - 152) -le 2.5 -and [Math]::Abs($shortSide - 109) -le 2.5) {
+        $matchName = '★ print24 Postkarte / Klappkarte A6 geschlossen (inkl. 2 mm Beschnitt)'
+    } elseif ([Math]::Abs($longSide - 152) -le 2.5 -and [Math]::Abs($shortSide - 56) -le 2.5) {
+        $matchName = '★ print24 Lesezeichen 52×148 mm (inkl. 2 mm Beschnitt)'
+    } elseif ([Math]::Abs($longSide - 89) -le 2.0 -and [Math]::Abs($shortSide - 59) -le 2.0) {
+        $matchName = '★ print24 Geschenkanhänger 85×55 mm (inkl. 2 mm Beschnitt)'
+    } elseif ([Math]::Abs($longSide - 46) -le 2.0 -and [Math]::Abs($shortSide - 46) -le 2.0) {
+        $matchName = '★ print24 Geschenkanhänger Ø 42 mm (inkl. 2 mm Beschnitt)'
+    }
+
+    $dpiInfo = if ($HasResolution) { "$([Math]::Round($DpiX, 0)) dpi gespeichert" } else { 'Standard 72 dpi (kein DPI-Tag)' }
+    $txt = "${wMm300} × ${hMm300} mm bei 300 dpi ($dpiInfo)"
+    if ($matchName) {
+        $txt += " — passt exakt zu $matchName!"
+    }
+    return [pscustomobject]@{ Text = $txt; MatchName = $matchName }
+}
+
+function Build-AnalyzedRow {
+    param([object]$Info)
+
     $detailItems = New-Object 'System.Collections.Generic.List[object]'
     $badges = New-Object 'System.Collections.Generic.List[string]'
     $rowTone = ''
 
-    # 1. Farbtiefe
-    if ($is32Bit) {
-        [void]$badges.Add('❗ 32-Bit')
+    if (-not $Info.IsValid) {
+        [void]$badges.Add('❗ Defekt/Unlesbar')
+        $detailItems.Add(@{
+            label   = 'Lesefehler'
+            value   = $Info.Error
+            tone    = 'danger'
+            explain = 'Die XCF-Signatur oder der Header konnte nicht gelesen werden. Bitte Datei in GIMP prüfen.'
+        })
+        return [pscustomobject]@{
+            Row        = @{
+                Path       = $Info.Path
+                Name       = $Info.Name
+                Bytes      = [long]$Info.FileSize
+                SizeText   = Format-Bytes $Info.FileSize
+                DimText    = '–'
+                Precision  = '–'
+                DpiText    = '–'
+                LayersText = '–'
+                LayerNum   = -1
+                CompText   = '–'
+                Rating     = '❗ Unlesbar'
+                _rowTone   = 'warn'
+                _checked   = $false
+                _details   = @{ title = $Info.Name; items = $detailItems.ToArray(); actions = @() }
+            }
+            Is32Bit    = $false
+            IsOversized = $false
+            IsEmpty    = $false
+            IsPoorComp = $false
+            HasWarning = $true
+        }
+    }
+
+    $isHighDepth = ($Info.BitDepth -gt 16)
+    $is16Bit     = ($Info.BitDepth -eq 16)
+    $isPoorComp  = $false
+
+    # 1. Farbtiefe & Farbprofil
+    $profSuffix = if ($Info.ColorProfile) { " · $($Info.ColorProfile)" } else { '' }
+    if ($isHighDepth) {
+        [void]$badges.Add("❗ $($Info.PrecisionText)")
         $rowTone = 'warn'
         $detailItems.Add(@{
-            label   = 'Farbtiefe'
-            value   = "$precText"
+            label   = 'Farbtiefe & Profil'
+            value   = "$($Info.PrecisionText)$profSuffix"
             tone    = 'danger'
-            explain = "32-Bit ($precText) ist für Grafik- und Druckvorlagen deutlich überdimensioniert und deutet meist auf ein Versehen hin. Für Master-Vorlagen in GIMP ist 16-Bit Ganzzahl (Integer) die ideale Wahl: volle Farbpräzision ohne Tonwertabrisse bei deutlich kleinerer Datei. Erst im letzten Schritt beim Export für die Druckerei (★ print24) sollte auf 8-Bit heruntergerechnet werden. Tipp in GIMP: Bild → Genauigkeit → 16-Bit-Ganzzahl."
+            explain = "$($Info.PrecisionText) bläht die Datei massiv auf und entsteht oft unbemerkt beim Import. Empfehlung für GIMP-Master-Vorlagen: 16-Bit Ganzzahl (Integer) – volle Reserve für sanfte Aquarell-/Farbverläufe bei halber Dateigröße! Erst beim finalen Druck-Export (★ print24) wird auf 8-Bit + CMYK (ISO Coated v2) heruntergerechnet. Lösung: Rechts auf '→ 16-Bit Ganzzahl' klicken."
         })
     } elseif ($is16Bit) {
+        $explain16 = if ($Info.IsFloat) {
+            "16-Bit Fließkomma ist für Master-Vorlagen gut nutzbar (16-Bit Ganzzahl ist für Druckgrafik noch etwas schlanker). Für ★ print24 erst beim Export auf 8-Bit + CMYK umrechnen."
+        } else {
+            "Optimal für GIMP-Master-Vorlagen! 16-Bit Ganzzahl verhindert Tonwertabrisse in Verläufen. Für ★ print24 erst im Export-Schritt auf 8-Bit + CMYK (ISO Coated v2) wechseln."
+        }
         $detailItems.Add(@{
-            label   = 'Farbtiefe'
-            value   = "$precText"
+            label   = 'Farbtiefe & Profil'
+            value   = "$($Info.PrecisionText)$profSuffix"
             tone    = 'ok'
-            explain = "Optimal für Master-Vorlagen in GIMP! 16-Bit Ganzzahl bietet genug Reserven für sanfte Farbverläufe und Nachbearbeitungen bei überschaubarer Dateigröße. Erst im letzten Export-Schritt für die Druckerei (★ print24) auf 8-Bit herunterrechnen."
+            explain = $explain16
         })
     } else {
         $detailItems.Add(@{
-            label   = 'Farbtiefe'
-            value   = "$precText"
+            label   = 'Farbtiefe & Profil'
+            value   = "$($Info.PrecisionText)$profSuffix"
             tone    = 'normal'
-            explain = "Kompakt und direkt passend für den finalen Druck (★ print24) sowie Web/Etsy. Für einfache oder bereits fertige Dateien völlig in Ordnung – bei neuen, aufwendigen Master-Vorlagen mit feinen Farbverläufen empfiehlt sich in GIMP jedoch 16-Bit Ganzzahl als Arbeitsformat (und erst beim finalen Export auf 8-Bit umstellen)."
+            explain = "8-Bit ist schön kompakt und passt direkt für Web/Social Media sowie fertige Layouts. Tipp: Neue, malerische Master-Vorlagen mit feinen Verläufen am besten in 16-Bit Ganzzahl anlegen und erst beim Export auf 8-Bit reduzieren."
         })
     }
 
-    # 2. Übergroße / versteckte Ebenen
-    $mp = ([double]$w * [double]$h) / 1000000.0
-    $mbPerMp = if ($mp -gt 0.001) { ($File.Length / 1MB) / $mp } else { 0 }
-    if ($oversizedLayers -gt 0) {
-        [void]$badges.Add("⚠ $oversizedLayers übergroße Ebene(n)")
+    # 2. Zu große Ebenen (> 150 % Leinwandfläche)
+    if ($Info.OversizedLayers -gt 0) {
+        [void]$badges.Add("⚠ $($Info.OversizedLayers) übergroß")
         if (-not $rowTone) { $rowTone = 'junction' }
+        $sampleOver = ($Info.OversizedNames | Select-Object -First 6) -join ', '
+        if ($Info.OversizedNames.Count -gt 6) { $sampleOver += ', …' }
         $detailItems.Add(@{
-            label   = 'Übergroße Ebenen'
-            value   = "$oversizedLayers Ebene(n) > Leinwand"
+            label   = 'Zu große Ebenen'
+            value   = "$($Info.OversizedLayers) Ebene(n) deutlich > Leinwand (${sampleOver})"
             tone    = 'warn'
-            explain = "Die Leinwand ist nur ${w}×${h} px groß, aber mindestens eine Ebene ist bis zu ${maxLayerW}×${maxLayerH} px groß! In GIMP unter 'Bild → Auf Leinwandgröße zuschneiden' wird dieser unsichtbare Überstand entfernt und spart oft massiv Speicherplatz."
+            explain = "Die Leinwand misst $($Info.Width)×$($Info.Height) px, aber einzelne Ebenen reichen bis $($Info.MaxLayerW)×$($Info.MaxLayerH) px! Unsichtbarer Überstand außerhalb der Leinwand kostet enorm viel RAM und Speicherplatz. Lösung: Button 'Ebenen auf Bildgröße zuschneiden' rechts (Textebenen & Gruppen bleiben geschützt)."
         })
-    } elseif ($mbPerMp -gt 25 -and $File.Length -gt 2MB) {
-        [void]$badges.Add('⚠ Sehr groß für Auflösung')
+    }
+
+    # 3. Absolut leere Ebenen (100 % transparent oder leere Gruppen)
+    if ($Info.EmptyLayers -gt 0) {
+        [void]$badges.Add("⚠ $($Info.EmptyLayers) leer")
         if (-not $rowTone) { $rowTone = 'junction' }
+        $sampleEmpty = ($Info.EmptyNames | Select-Object -First 8) -join ', '
+        if ($Info.EmptyNames.Count -gt 8) { $sampleEmpty += ', …' }
         $detailItems.Add(@{
-            label   = 'Größen-Verhältnis'
-            value   = "$(Format-Bytes $File.Length) bei ${w}×${h} px"
+            label   = 'Absolut leere Ebenen'
+            value   = "$($Info.EmptyLayers) komplett leer: $sampleEmpty"
             tone    = 'warn'
-            explain = "Die Datei ist im Verhältnis zu ihren Bildmaßen (${w}×${h} px) auffällig groß. Häufige Ursachen sind sehr viele Ebenen, Ebenenmasken oder unbeschnittene Überstände."
+            explain = "Diese Ebenen enthalten keinen einzigen sichtbaren Pixel (100 % Alpha = 0) bzw. sind leere Ebenengruppen. Praxis-Tipp: Prüfe kurz die Namen oben (manchmal dienen leere Ebenen wie 'bleed' als reine Gedächtnisstütze) – ansonsten per Button 'Leere Ebenen löschen' sauber entfernen."
         })
     }
 
-    if ($hiddenLayers -ge 2) {
-        [void]$badges.Add("⚠ $hiddenLayers ausgeblendet")
-        $detailItems.Add(@{
-            label   = 'Ausgeblendete Ebenen'
-            value   = "$hiddenLayers von $layerCount unsichtbar"
-            tone    = 'warn'
-            explain = "Es sind $hiddenLayers ausgeblendete (unsichtbare) Ebenen gespeichert. Falls es sich um alte Entwürfe handelt, spart das Löschen in GIMP spürbar Platz."
-        })
-    } elseif ($layerCount -ge 0) {
-        $detailItems.Add(@{
-            label   = 'Ebenen'
-            value   = "$layerCount Ebene(n)"
-            tone    = 'ok'
-            explain = if ($hiddenLayers -eq 1) { "1 Ebene ist ausgeblendet, sonst alles unauffällig." } else { "Keine auffälligen Ebenen-Übergrößen gefunden." }
-        })
+    # Ebenen-Übersicht & ausgeblendete Ebenen
+    if ($Info.LayersInspected) {
+        $grpInfo = if ($Info.GroupCount -gt 0) { ", $($Info.GroupCount) Gruppe(n)" } else { '' }
+        $txtInfo = if ($Info.TextLayers -gt 0) { ", $($Info.TextLayers) Text" } else { '' }
+        if ($Info.HiddenLayers -ge 2) {
+            [void]$badges.Add("⚠ $($Info.HiddenLayers) ausgeblendet")
+            $detailItems.Add(@{
+                label   = 'Ausgeblendete Ebenen'
+                value   = "$($Info.HiddenLayers) von $($Info.LayerCount) unsichtbar$grpInfo$txtInfo"
+                tone    = 'warn'
+                explain = "Es schlummern $($Info.HiddenLayers) unsichtbare Ebenen in der Datei. Wenn das verworfene Entwürfe sind, spart das Aufräumen in GIMP ordentlich Dateigröße."
+            })
+        } else {
+            $extraCropHint = if ($Info.OversizedLayers -eq 0 -and $Info.OutOfBoundsLayers -gt 0) {
+                " ($($Info.OutOfBoundsLayers) Ebene(n) ragen leicht über den Rand und können bei Bedarf zugeschnitten werden.)"
+            } else { '' }
+            $detailItems.Add(@{
+                label   = 'Ebenen-Struktur'
+                value   = "$($Info.LayerCount) Ebene(n)$grpInfo$txtInfo"
+                tone    = 'ok'
+                explain = "Saubere Ebenenstruktur$(if ($Info.HiddenLayers -eq 1) { ' (1 Ebene ausgeblendet)' } else { '' }).$extraCropHint"
+            })
+        }
     }
 
-    # 3. Kompression
-    if ($isGz) {
+    # 4. Kompression mit sinnvollem Größen-Schwellenwert (25 MB / 100 MB)
+    if ($Info.IsGz -or $Info.CompressionCode -eq 2) {
         $detailItems.Add(@{
             label   = 'Kompression'
-            value   = 'Gzip (.xcf.gz)'
+            value   = $Info.CompressionText
             tone    = 'ok'
-            explain = 'Bereits 100 % verlustfrei komprimiert. GIMP öffnet und speichert diese Datei nativ.'
+            explain = if ($Info.IsGz) {
+                'Optimal verlustfrei als .xcf.gz gepackt – GIMP 3 öffnet und speichert diese Datei direkt.'
+            } else {
+                'Optimal mit GIMP-interner zlib-Kompression gespeichert – kompakt und trotzdem blitzschnell scanbar!'
+            }
         })
-    } elseif ($compCode -eq 0) {
+    } elseif ($Info.CompressionCode -eq 0) {
+        $isPoorComp = $true
         [void]$badges.Add('❗ Unkomprimiert')
         $rowTone = 'warn'
         $detailItems.Add(@{
             label   = 'Kompression'
-            value   = 'Keine (unkomprimiert)'
+            value   = 'Keine (unkomprimiert!)'
             tone    = 'danger'
-            explain = 'Diese XCF-Datei ist komplett unkomprimiert! Eine verlustfreie Komprimierung nach .xcf.gz spart hier enorm viel Speicherplatz.'
+            explain = 'Diese XCF ist komplett unkomprimiert gespeichert! Lösung: Verlustfrei nach .xcf.gz komprimieren oder in GIMP unter Datei → Speichern als → "Bessere, aber langsamere Kompression (zlib)" aktivieren.'
+        })
+    } elseif ($Info.FileSize -ge 100MB) {
+        $isPoorComp = $true
+        [void]$badges.Add('❗ RLE >100 MB')
+        $rowTone = 'warn'
+        $detailItems.Add(@{
+            label   = 'Kompression'
+            value   = "Nur Standard-RLE bei $(Format-Bytes $Info.FileSize)"
+            tone    = 'danger'
+            explain = "Bei großen Dateien über 100 MB ist GIMPs Standard-RLE ungenügend! Lösung: Rechts auf 'Komprimieren (.xcf.gz)' klicken (spart meist 25–45 %, also viele Dutzend bis Hunderte MB, 100 % verlustfrei mit SHA-256) – oder künftig beim Speichern in GIMP den Haken bei 'Bessere, aber langsamere Kompression (zlib)' setzen."
+        })
+    } elseif ($Info.FileSize -ge 25MB) {
+        $isPoorComp = $true
+        [void]$badges.Add('⚠ RLE ≥25 MB')
+        if (-not $rowTone) { $rowTone = 'junction' }
+        $detailItems.Add(@{
+            label   = 'Kompression'
+            value   = "Standard-RLE ($(Format-Bytes $Info.FileSize))"
+            tone    = 'warn'
+            explain = "Ab 25 MB lohnt sich eine stärkere Kompression spürbar. Mit 'Komprimieren (.xcf.gz)' sparst du typischerweise rund ein Drittel Speicherplatz ohne jeden Qualitätsverlust (GIMP öffnet .xcf.gz direkt)."
         })
     } else {
         $detailItems.Add(@{
             label   = 'Kompression'
-            value   = "Intern $compText (.xcf)"
-            tone    = 'normal'
-            explain = 'Standard-RLE-Kompression von GIMP. Mit dem Button unten lässt sich die Datei 100 % verlustfrei als .xcf.gz speichern (spart typischerweise 25–35 % Speicherplatz, GIMP öffnet sie direkt).'
+            value   = "Standard-RLE ($(Format-Bytes $Info.FileSize))"
+            tone    = 'ok'
+            explain = "Unter 25 MB ist GIMPs schnelles Standard-RLE völlig ausreichend – kein extra Packen nötig."
         })
     }
 
-    # 4. ★ print24 Druckmaß-Check
-    $p24Hint = Get-Print24FormatHint -WidthPx $w -HeightPx $h
-    if ($p24Hint) {
+    # 5. DPI & ★ print24 Druckmaß-Check
+    $p24 = Get-Print24FormatInfo -WidthPx $Info.Width -HeightPx $Info.Height -DpiX $Info.DpiX -HasResolution $Info.HasResolution
+    $dpiLow = ($Info.HasResolution -and $Info.DpiX -lt 299.5 -and $p24.MatchName -ne '')
+    if ($dpiLow) {
+        [void]$badges.Add("⚠ $([Math]::Round($Info.DpiX, 0)) dpi")
+        if (-not $rowTone) { $rowTone = 'junction' }
+    }
+    if ($p24.Text) {
+        $dpiExplain = $p24.Text
+        if ($dpiLow) {
+            $dpiExplain += " Achtung: Die Pixelzahl passt zu ★ print24, aber der DPI-Wert steht noch auf $([Math]::Round($Info.DpiX, 0)) dpi – per Button 'Auf 300 dpi setzen' korrigieren!"
+        } else {
+            $dpiExplain += " Für ★ print24 Export: 8-Bit, CMYK (ISO Coated v2), ≥ 300 dpi, 2 mm Beschnitt."
+        }
         $detailItems.Add(@{
-            label   = '★ print24 Maß'
-            value   = "${w}×${h} px"
-            tone    = 'normal'
-            explain = $p24Hint
+            label   = 'DPI & ★ print24 Maß'
+            value   = "$($Info.Width)×$($Info.Height) px · $([Math]::Round($Info.DpiX, 0)) dpi"
+            tone    = $(if ($dpiLow) { 'warn' } elseif ($p24.MatchName) { 'ok' } else { 'normal' })
+            explain = $dpiExplain
         })
     }
 
-    $rating = if ($badges.Count -gt 0) { $badges -join ' · ' } elseif ($isGz) { '✓ Komprimiert' } else { '✓ OK (komprimierbar)' }
+    $rating = if ($badges.Count -gt 0) {
+        $badges -join ' · '
+    } elseif ($Info.IsGz -or $Info.CompressionCode -eq 2) {
+        '✓ Optimal (komprimiert)'
+    } else {
+        '✓ OK'
+    }
 
-    # Einzel-Aktionen direkt im rechten Infofenster
+    # --- Einzeldatei-Tools & Exportfunktionen im rechten Detailfenster ---
     $actions = New-Object 'System.Collections.Generic.List[object]'
     $actions.Add(@{ label = 'In GIMP öffnen'; type = 'openFile' })
-    if ($isGz) {
-        $actions.Add(@{ label = 'Entpacken (.xcf)'; action = 'DecompressBatch'; style = 'accent'; confirm = "Diese Datei wieder nach .xcf entpacken?`n$($File.Name)" })
-    } else {
-        $actions.Add(@{ label = 'Komprimieren (.xcf.gz)'; action = 'CompressBatch'; style = 'primary'; confirm = "Diese Datei 100 % verlustfrei als .xcf.gz komprimieren?`n$($File.Name)" })
+
+    if ($isHighDepth) {
+        $actions.Add(@{
+            label   = '→ 16-Bit Ganzzahl (Master)'
+            action  = 'QuickFix16Bit'
+            style   = 'primary'
+            confirm = "Farbtiefe dieser Datei per GIMP Console auf 16-Bit Ganzzahl umstellen?`n$($Info.Name)"
+        })
+    }
+    if ($Info.OversizedLayers -gt 0 -or $Info.OutOfBoundsLayers -gt 0) {
+        $actions.Add(@{
+            label   = 'Ebenen auf Bildgröße zuschneiden'
+            action  = 'CropLayersBatch'
+            style   = 'primary'
+            confirm = "Überstehende Ebenen in dieser Datei per GIMP Console auf Leinwandgröße ($($Info.Width)×$($Info.Height) px) zuschneiden?`n$($Info.Name)"
+        })
+    }
+    if ($Info.EmptyLayers -gt 0) {
+        $actions.Add(@{
+            label   = 'Leere Ebenen löschen'
+            action  = 'DeleteEmptyLayersBatch'
+            confirm = "Komplett leere Ebenen ($($Info.EmptyLayers)) in dieser Datei per GIMP Console löschen?`n$($Info.Name)"
+        })
+    }
+    if ([Math]::Abs($Info.DpiX - 300.0) -gt 0.5) {
+        $actions.Add(@{
+            label   = 'Auf 300 dpi setzen'
+            action  = 'Set300DpiBatch'
+            confirm = "Druckauflösung dieser Datei ohne Pixel-Skalierung auf 300 dpi setzen?`n$($Info.Name)"
+        })
     }
 
+    # Direkte Einzeldatei-Exporte
+    $actions.Add(@{
+        label   = 'Export (Profil oben)'
+        action  = 'ExportBatch'
+        style   = 'accent'
+        confirm = "Diese Datei mit dem oben im Ribbon gewählten Export-Profil exportieren?`n$($Info.Name)"
+    })
+    $actions.Add(@{
+        label   = '★ print24 CMYK-TIFF Export'
+        action  = 'ExportPrint24Cmyk'
+        style   = 'primary'
+        confirm = "Druckfertiges ★ print24 CMYK-TIFF (ISO Coated v2, 8-Bit, 300 dpi) für diese Datei exportieren?`n$($Info.Name)"
+    })
+    $actions.Add(@{
+        label   = 'Social-Media-Paket Export'
+        action  = 'ExportSocialPack'
+        style   = 'accent'
+        confirm = "Social-Media-Paket (JPG 2048 px + WebP 1080 px + PNG transparent) in einem Rutsch exportieren?`n$($Info.Name)"
+    })
+
+    if ($Info.IsGz) {
+        $actions.Add(@{
+            label   = 'Entpacken (.xcf)'
+            action  = 'DecompressBatch'
+            confirm = "Diese Datei wieder nach .xcf entpacken?`n$($Info.Name)"
+        })
+    } else {
+        $actions.Add(@{
+            label   = 'Komprimieren (.xcf.gz)'
+            action  = 'CompressBatch'
+            confirm = "Diese Datei 100 % verlustfrei (SHA-256 geprüft) als .xcf.gz komprimieren?`n$($Info.Name)"
+        })
+    }
+
+    $layersCol = if ($Info.LayersInspected) {
+        $parts = @("$($Info.LayerCount)")
+        if ($Info.EmptyLayers -gt 0) { $parts += "$($Info.EmptyLayers) leer" }
+        elseif ($Info.HiddenLayers -gt 0) { $parts += "$($Info.HiddenLayers) aus" }
+        if ($parts.Count -gt 1) { "$($parts[0]) ($($parts[1]))" } else { $parts[0] }
+    } else { '–' }
+
     return [pscustomobject]@{
-        Path       = $File.FullName
-        Name       = $File.Name
-        Bytes      = [long]$File.Length
-        SizeText   = Format-Bytes $File.Length
-        DimText    = if ($w -gt 0) { "${w}×${h}" } else { '–' }
-        Precision  = $precText
-        CompText   = $compText
-        LayersText = if ($layerCount -ge 0) { if ($hiddenLayers -gt 0) { "$layerCount ($hiddenLayers aus)" } else { "$layerCount" } } else { '–' }
-        LayerNum   = $layerCount
-        Rating     = $rating
-        IsGz       = $isGz
-        Is32Bit    = $is32Bit
-        HasWarning = ($badges.Count -gt 0)
-        RowTone    = $rowTone
-        Details    = @{
-            title   = $File.Name
-            items   = $detailItems.ToArray()
-            actions = $actions.ToArray()
+        Row         = @{
+            Path       = $Info.Path
+            Name       = $Info.Name
+            Bytes      = [long]$Info.FileSize
+            SizeText   = Format-Bytes $Info.FileSize
+            DimText    = "$($Info.Width)×$($Info.Height)"
+            Precision  = $Info.PrecisionText
+            DpiText    = "$([Math]::Round($Info.DpiX, 0))"
+            LayersText = $layersCol
+            LayerNum   = [int]$Info.LayerCount
+            CompText   = $Info.CompressionText
+            Rating     = $rating
+            _rowTone   = $rowTone
+            _checked   = $false
+            _details   = @{
+                title   = $Info.Name
+                items   = $detailItems.ToArray()
+                actions = $actions.ToArray()
+            }
+        }
+        Is32Bit     = $isHighDepth
+        IsOversized = ($Info.OversizedLayers -gt 0)
+        IsEmpty     = ($Info.EmptyLayers -gt 0)
+        IsPoorComp  = $isPoorComp
+        HasWarning  = ($badges.Count -gt 0)
+    }
+}
+
+function Invoke-ScanXcf {
+    param([string]$WorkingDir, [bool]$IncludeSubfolders)
+
+    if (-not $WorkingDir -or -not (Test-Path -LiteralPath $WorkingDir -PathType Container)) {
+        throw "Arbeitsverzeichnis existiert nicht: $WorkingDir"
+    }
+
+    Ensure-XcfReaderLoaded
+    Send-Progress -1 "Suche XCF-Dateien in $WorkingDir…"
+
+    $searchOpt = if ($IncludeSubfolders) { [System.IO.SearchOption]::AllDirectories } else { [System.IO.SearchOption]::TopDirectoryOnly }
+    $filePaths = New-Object 'System.Collections.Generic.List[string]'
+    try {
+        foreach ($f in [System.IO.Directory]::EnumerateFiles($WorkingDir, '*', $searchOpt)) {
+            if ($f.EndsWith('.xcf', [System.StringComparison]::OrdinalIgnoreCase) -or
+                $f.EndsWith('.xcf.gz', [System.StringComparison]::OrdinalIgnoreCase)) {
+                [void]$filePaths.Add($f)
+            }
+        }
+    } catch {
+        # Fallback if a protected subfolder denies access during EnumerateFiles
+        $gci = if ($IncludeSubfolders) {
+            Get-ChildItem -LiteralPath $WorkingDir -File -Recurse -ErrorAction SilentlyContinue
+        } else {
+            Get-ChildItem -LiteralPath $WorkingDir -File -ErrorAction SilentlyContinue
+        }
+        foreach ($item in $gci) {
+            if ($item.Name -match '\.xcf(\.gz)?$') {
+                [void]$filePaths.Add($item.FullName)
+            }
         }
     }
+
+    $totalFiles = $filePaths.Count
+    $rawInfos = New-Object 'System.Collections.Generic.List[object]'
+    $chunkSize = 40
+    for ($offset = 0; $offset -lt $totalFiles; $offset += $chunkSize) {
+        $take = [Math]::Min($chunkSize, $totalFiles - $offset)
+        $pct = [int][Math]::Round(($offset * 100.0) / [Math]::Max(1, $totalFiles))
+        Send-Progress $pct "Analysiere XCF ($offset/$totalFiles)…"
+        $slice = New-Object string[] $take
+        for ($k = 0; $k -lt $take; $k++) { $slice[$k] = $filePaths[$offset + $k] }
+        $batchRes = [CToolsXcf.XcfReader]::InspectBatch($slice, 6)
+        foreach ($r in $batchRes) { [void]$rawInfos.Add($r) }
+    }
+
+    [long]$totalBytes = 0
+    [int]$count32 = 0
+    [int]$countOver = 0
+    [int]$countEmpty = 0
+    [int]$countComp = 0
+    [int]$countWarn = 0
+
+    $built = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($inf in ($rawInfos | Sort-Object FileSize -Descending)) {
+        $totalBytes += $inf.FileSize
+        $b = Build-AnalyzedRow -Info $inf
+        [void]$built.Add($b.Row)
+        if ($b.Is32Bit)     { $count32++ }
+        if ($b.IsOversized) { $countOver++ }
+        if ($b.IsEmpty)     { $countEmpty++ }
+        if ($b.IsPoorComp)  { $countComp++ }
+        if ($b.HasWarning)  { $countWarn++ }
+    }
+
+    $stats = @(
+        @{
+            label = 'XCF-Bestand'
+            value = "$totalFiles ($(Format-Bytes $totalBytes))"
+            sub   = $(if ($IncludeSubfolders) { 'Inkl. Unterordner' } else { 'Nur Hauptordner' })
+            tone  = 'normal'
+        }
+        @{
+            label = 'Farbtiefe > 16-Bit'
+            value = "$count32 Datei(en)"
+            sub   = 'Empfehlung Master: 16-Bit int'
+            tone  = $(if ($count32 -gt 0) { 'danger' } else { 'ok' })
+        }
+        @{
+            label = 'Ebenen-Probleme'
+            value = "$countOver übergroß · $countEmpty leer"
+            sub   = 'Rechts anklicken zum Bereinigen'
+            tone  = $(if (($countOver + $countEmpty) -gt 0) { 'warn' } else { 'ok' })
+        }
+        @{
+            label = 'Kompression nötig'
+            value = "$countComp Datei(en)"
+            sub   = 'Unkomprimiert oder RLE ≥ 25 MB'
+            tone  = $(if ($countComp -gt 0) { 'warn' } else { 'ok' })
+        }
+    )
+
+    Send-Event @{ type = 'stats'; items = $stats }
+    Send-Event @{
+        type       = 'table'
+        selectable = $true
+        keyField   = 'Path'
+        columns    = @(
+            @{ field = 'Name';       header = 'XCF-Datei';   width = 230 }
+            @{ field = 'SizeText';   header = 'Größe';       width = 82;  sortField = 'Bytes' }
+            @{ field = 'DimText';    header = 'Maße (px)';   width = 95 }
+            @{ field = 'Precision';  header = 'Farbtiefe';   width = 90 }
+            @{ field = 'DpiText';    header = 'DPI';         width = 50 }
+            @{ field = 'LayersText'; header = 'Ebenen';      width = 88;  sortField = 'LayerNum' }
+            @{ field = 'CompText';   header = 'Kompr.';      width = 85 }
+            @{ field = 'Rating';     header = 'Diagnose';    width = 0 }
+        )
+        rows       = $built.ToArray()
+    }
+    Send-Log "XCF-Schnellanalyse fertig: $totalFiles Datei(en) ($(Format-Bytes $totalBytes)) | $count32× >16-Bit, $countOver× übergroße Ebenen, $countEmpty× leere Ebenen, $countComp× Kompressionsbedarf." 'ok'
+    Send-Progress 100 "$totalFiles XCF-Datei(en) analysiert – Datei anklicken für Details, Reparatur & Export rechts."
+}
+
+function Get-SelectedFilePaths {
+    param([object]$Context)
+    $list = New-Object 'System.Collections.Generic.List[string]'
+    if ($Context.PSObject.Properties['selectedItems'] -and $null -ne $Context.selectedItems) {
+        foreach ($it in @($Context.selectedItems)) {
+            $p = ''
+            if ($it -is [string]) {
+                $p = $it
+            } elseif ($it.PSObject.Properties['key'] -and $it.key) {
+                $p = [string]$it.key
+            } elseif ($it.PSObject.Properties['row'] -and $it.row -and $it.row.PSObject.Properties['Path']) {
+                $p = [string]$it.row.Path
+            }
+            if ($p -and (Test-Path -LiteralPath $p -PathType Leaf) -and (-not $list.Contains($p))) {
+                [void]$list.Add($p)
+            }
+        }
+    }
+    return $list.ToArray()
+}
+
+function Invoke-GimpEngine {
+    param([hashtable]$JobPayload)
+
+    $gimpExe = Find-GimpConsole
+    $enginePy = Join-Path $ScriptDir 'gimp_engine.py'
+    if (-not (Test-Path -LiteralPath $enginePy)) {
+        throw "GIMP-Engine-Skript fehlt: $enginePy"
+    }
+
+    $guid = [Guid]::NewGuid().ToString('N')
+    $jobFile = Join-Path ([System.IO.Path]::GetTempPath()) "ctools_xcf_job_$guid.json"
+    $resFile = Join-Path ([System.IO.Path]::GetTempPath()) "ctools_xcf_res_$guid.json"
+    $JobPayload['result_file'] = $resFile
+    $JobPayload['tool_dir'] = $ScriptDir
+
+    try {
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText($jobFile, ($JobPayload | ConvertTo-Json -Depth 12), $utf8NoBom)
+
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $gimpExe
+        $psi.Arguments = '-i --quit --batch-interpreter=python-fu-eval -b "import os; exec(open(os.environ[''CTOOLS_GIMP_SCRIPT''], encoding=''utf-8'').read())"'
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+        $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+        $psi.CreateNoWindow = $true
+        $psi.EnvironmentVariables['CTOOLS_GIMP_JOB'] = $jobFile
+        $psi.EnvironmentVariables['CTOOLS_GIMP_SCRIPT'] = $enginePy
+
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo = $psi
+        [void]$proc.Start()
+
+        # Drain stderr asynchronously to prevent pipe deadlocks
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+
+        while (-not $proc.StandardOutput.EndOfStream) {
+            $line = $proc.StandardOutput.ReadLine()
+            if ($null -eq $line) { break }
+            if ($line.StartsWith('CTOOLS_EVENT:')) {
+                $jsonPart = $line.Substring(13)
+                [Console]::Out.WriteLine($jsonPart)
+                [Console]::Out.Flush()
+            }
+        }
+        $proc.WaitForExit()
+        $stderrText = $stderrTask.GetAwaiter().GetResult()
+
+        if (-not (Test-Path -LiteralPath $resFile)) {
+            $errHint = if ($stderrText) { "`n$stderrText" } else { '' }
+            throw "GIMP Console hat kein Ergebnis zurückgeliefert (ExitCode $($proc.ExitCode)).$errHint"
+        }
+
+        $resObj = [System.IO.File]::ReadAllText($resFile, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        if (-not $resObj.success) {
+            throw "GIMP-Verarbeitung fehlgeschlagen: $($resObj.error)"
+        }
+        return $resObj
+    } finally {
+        if (Test-Path -LiteralPath $jobFile) { Remove-Item -LiteralPath $jobFile -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $resFile) { Remove-Item -LiteralPath $resFile -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+function Get-ExportProfileById {
+    param([string]$ProfileId)
+    $profFile = Join-Path $ScriptDir 'export_profiles.json'
+    if (-not (Test-Path -LiteralPath $profFile)) {
+        throw "Export-Profildatei fehlt: $profFile"
+    }
+    $cfg = [System.IO.File]::ReadAllText($profFile, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+    foreach ($p in @($cfg.profiles)) {
+        if ([string]$p.id -eq $ProfileId) { return $p }
+    }
+    throw "Unbekanntes Export-Profil: '$ProfileId'"
 }
 
 function Convert-XcfToGz {
@@ -443,115 +771,192 @@ function Convert-GzToXcf {
         if ($null -ne $inFs) { $inFs.Dispose() }
     }
 
+    # Gegenprüfung der entpackten XCF-Signatur vor optionalem Löschen
+    Ensure-XcfReaderLoaded
+    $chk = [CToolsXcf.XcfReader]::Inspect($targetPath)
+    if (-not $chk.IsValid) {
+        Remove-Item -LiteralPath $targetPath -Force -ErrorAction SilentlyContinue
+        throw "Entpackte Datei hat keinen gültigen XCF-Header – Vorgang abgebrochen, .xcf.gz bleibt erhalten!"
+    }
+
     if ($DeleteOriginal) { Remove-Item -LiteralPath $SourcePath -Force }
     Send-Log "$Prefix Entpackt: $(Split-Path $targetPath -Leaf) ($(Format-Bytes (Get-Item -LiteralPath $targetPath).Length))" 'ok'
+}
+
+function Invoke-ModifyXcfBatch {
+    param(
+        [string[]]$Paths,
+        [hashtable]$Options,
+        [string]$Title,
+        [string]$WorkingDir,
+        [bool]$IncludeSubfolders
+    )
+    if ($Paths.Count -eq 0) { throw 'Keine XCF-Datei(en) ausgewählt.' }
+    Send-Progress -1 "Starte GIMP 3 Console für $($Paths.Count) Datei(en)…"
+    $Options['mode'] = 'modify_xcf'
+    $Options['files'] = $Paths
+
+    $res = Invoke-GimpEngine -JobPayload $Options
+    Invoke-ScanXcf -WorkingDir $WorkingDir -IncludeSubfolders $IncludeSubfolders
+
+    $savedTxt = if ($res.saved_bytes -ne 0) { "`nSpeicher-Differenz: $(Format-Bytes ([long]$res.saved_bytes)) gespart" } else { '' }
+    Send-Event @{
+        type  = 'message'
+        level = $(if ($res.err_count -gt 0) { 'warn' } else { 'info' })
+        title = $Title
+        text  = "GIMP-Console-Verarbeitung abgeschlossen.`nGeändert: $($res.ok_count)`nBereits optimal (übersprungen): $($res.skip_count)`nFehler: $($res.err_count)$savedTxt"
+    }
+}
+
+function Invoke-ExportWithProfile {
+    param(
+        [string[]]$Paths,
+        [string]$ProfileId,
+        [string]$CustomOutDir
+    )
+    if ($Paths.Count -eq 0) { throw 'Keine XCF-Datei(en) für den Export ausgewählt.' }
+    $prof = Get-ExportProfileById -ProfileId $ProfileId
+
+    Send-Log "Starte Multi-Export '$($prof.label)' für $($Paths.Count) Datei(en)…" 'info'
+    Send-Progress -1 "Starte GIMP 3 Console Export ($($prof.label))…"
+
+    $cleanOut = ''
+    if ($CustomOutDir -and $CustomOutDir.Trim() -ne '' -and $CustomOutDir.Trim() -ne '{workingDir}') {
+        $cleanOut = $CustomOutDir.Trim()
+    }
+
+    $res = Invoke-GimpEngine -JobPayload @{
+        mode              = 'export_profile'
+        files             = $Paths
+        profile           = $prof
+        custom_output_dir = $cleanOut
+        overwrite_exports = $false
+    }
+
+    Send-Progress 100 "Export abgeschlossen ($($res.exported_total) Zieldatei(en) erzeugt)."
+    Send-Event @{
+        type  = 'message'
+        level = $(if ($res.err_count -gt 0) { 'warn' } else { 'info' })
+        title = 'XCF Multi-Export'
+        text  = "Profil: $($prof.label)`nVerarbeitete XCFs: $($res.ok_count)`nErzeugte Exportdateien: $($res.exported_total)`nFehler: $($res.err_count)"
+    }
 }
 
 try {
     $ctx = [System.IO.File]::ReadAllText($ContextFile, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
     $action = [string]$ctx.action
     $workingDir = [string]$ctx.workingDir
-    $includeSub = ($ctx.params -and $ctx.params.PSObject.Properties['includeSubfolders'] -and $ctx.params.includeSubfolders -eq $true)
-    $deleteOrig = ($ctx.params -and $ctx.params.PSObject.Properties['deleteOriginal'] -and $ctx.params.deleteOriginal -eq $true)
+
+    $p = $ctx.params
+    $includeSub = ($p -and $p.PSObject.Properties['includeSubfolders'] -and $p.includeSubfolders -eq $true)
+    $deleteOrig = ($p -and $p.PSObject.Properties['deleteOriginal'] -and $p.deleteOriginal -eq $true)
+    $keepBackup = (-not $deleteOrig)
+    $targetPrec = if ($p -and $p.PSObject.Properties['targetPrecision'] -and $p.targetPrecision) { [string]$p.targetPrecision } else { 'u16_non_linear' }
+    $targetProf = if ($p -and $p.PSObject.Properties['targetProfile'] -and $p.targetProfile) { [string]$p.targetProfile } else { 'keep' }
+    $targetDpi  = if ($p -and $p.PSObject.Properties['targetDpi'] -and $p.targetDpi) { [double]$p.targetDpi } else { 300.0 }
+    $exportProf = if ($p -and $p.PSObject.Properties['exportProfile'] -and $p.exportProfile) { [string]$p.exportProfile } else { 'kombi_print_social' }
+    $exportDir  = if ($p -and $p.PSObject.Properties['exportDir'] -and $p.exportDir) { [string]$p.exportDir } else { '' }
 
     switch ($action) {
         'ScanXcf' {
-            Send-Progress -1 "Scanne XCF-Dateien in $workingDir…"
-            $files = @(
-                if ($includeSub) {
-                    Get-ChildItem -LiteralPath $workingDir -File -Recurse -ErrorAction SilentlyContinue |
-                        Where-Object { $_.Name -match '\.xcf(\.gz)?$' }
-                } else {
-                    Get-ChildItem -LiteralPath $workingDir -File -ErrorAction SilentlyContinue |
-                        Where-Object { $_.Name -match '\.xcf(\.gz)?$' }
-                }
-            )
+            Invoke-ScanXcf -WorkingDir $workingDir -IncludeSubfolders $includeSub
+        }
 
-            $analyzed = New-Object 'System.Collections.Generic.List[object]'
-            [long]$totalBytes = 0
-            [int]$count32 = 0
-            [int]$countWarn = 0
-            [int]$countGz = 0
-
-            $idx = 0
-            foreach ($f in $files) {
-                $idx++
-                if ($idx % 10 -eq 0 -or $idx -eq $files.Count) {
-                    $pct = [int][Math]::Round(($idx * 100.0) / [Math]::Max(1, $files.Count))
-                    Send-Progress $pct "Analysiere XCF ($idx/$($files.Count)): $($f.Name)"
-                }
-                $info = Inspect-XcfFile -File $f
-                $analyzed.Add($info)
-                $totalBytes += $info.Bytes
-                if ($info.Is32Bit) { $count32++ }
-                if ($info.HasWarning) { $countWarn++ }
-                if ($info.IsGz) { $countGz++ }
+        'BatchChangePrecision' {
+            [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
+            if ($targetPrec -eq 'keep' -and $targetProf -eq 'keep') {
+                throw "Bitte oben im Ribbon eine Ziel-Farbtiefe oder ein Farbprofil auswählen (aktuell steht beides auf 'Unverändert')."
             }
-
-            $rows = New-Object 'System.Collections.Generic.List[object]'
-            foreach ($a in ($analyzed | Sort-Object Bytes -Descending)) {
-                $rows.Add(@{
-                    Path       = $a.Path
-                    Name       = $a.Name
-                    Bytes      = [long]$a.Bytes
-                    SizeText   = $a.SizeText
-                    DimText    = $a.DimText
-                    Precision  = $a.Precision
-                    LayersText = $a.LayersText
-                    LayerNum   = $a.LayerNum
-                    CompText   = $a.CompText
-                    Rating     = $a.Rating
-                    _rowTone   = $a.RowTone
-                    _checked   = (-not $a.IsGz)
-                    _details   = $a.Details
-                })
-            }
-
-            $stats = @(
-                @{
-                    label = 'Gefundene XCF-Dateien'
-                    value = "$($files.Count) ($(Format-Bytes $totalBytes))"
-                    sub   = "$countGz bereits als .xcf.gz"
-                    tone  = 'normal'
+            Invoke-ModifyXcfBatch -Paths $paths -WorkingDir $workingDir -IncludeSubfolders $includeSub `
+                -Title 'Farbtiefe & Farbprofil' `
+                -Options @{
+                    precision     = $targetPrec
+                    color_profile = $targetProf
+                    keep_backup   = $keepBackup
                 }
-                @{
-                    label = 'Auffälligkeiten'
-                    value = "$countWarn Datei(en)"
-                    sub   = if ($count32 -gt 0) { "Davon $count32× 32-Bit! (Zeile anklicken für Details)" } else { 'Zeile anklicken für Diagnose & Tipps' }
-                    tone  = if ($count32 -gt 0) { 'danger' } elseif ($countWarn -gt 0) { 'warn' } else { 'ok' }
-                }
-            )
+        }
 
-            Send-Event @{ type = 'stats'; items = $stats }
-            Send-Event @{
-                type       = 'table'
-                selectable = $true
-                keyField   = 'Path'
-                columns    = @(
-                    @{ field = 'Name';       header = 'XCF-Datei';   width = 230 }
-                    @{ field = 'SizeText';   header = 'Größe';       width = 85;  sortField = 'Bytes' }
-                    @{ field = 'DimText';    header = 'Maße (px)';   width = 95 }
-                    @{ field = 'Precision';  header = 'Farbtiefe';   width = 95 }
-                    @{ field = 'LayersText'; header = 'Ebenen';      width = 80;  sortField = 'LayerNum' }
-                    @{ field = 'CompText';   header = 'Kompr.';      width = 90 }
-                    @{ field = 'Rating';     header = 'Beurteilung'; width = 0 }
-                )
-                rows       = $rows.ToArray()
-            }
-            Send-Log "XCF-Scan fertig: $($files.Count) Datei(en), gesamt $(Format-Bytes $totalBytes), $countWarn Auffälligkeit(en) ($count32× 32-Bit)." 'ok'
-            Send-Progress 100 "$($files.Count) XCF-Datei(en) analysiert – Zeile anklicken für Diagnose rechts."
+        'QuickFix16Bit' {
+            [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
+            Invoke-ModifyXcfBatch -Paths $paths -WorkingDir $workingDir -IncludeSubfolders $includeSub `
+                -Title '16-Bit Ganzzahl (Master)' `
+                -Options @{
+                    precision     = 'u16_non_linear'
+                    color_profile = 'keep'
+                    keep_backup   = $keepBackup
+                }
+        }
+
+        'CropLayersBatch' {
+            [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
+            Invoke-ModifyXcfBatch -Paths $paths -WorkingDir $workingDir -IncludeSubfolders $includeSub `
+                -Title 'Ebenen auf Bildgröße zuschneiden' `
+                -Options @{
+                    crop_oversized = $true
+                    keep_backup    = $keepBackup
+                }
+        }
+
+        'DeleteEmptyLayersBatch' {
+            [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
+            Invoke-ModifyXcfBatch -Paths $paths -WorkingDir $workingDir -IncludeSubfolders $includeSub `
+                -Title 'Leere Ebenen löschen' `
+                -Options @{
+                    delete_empty = $true
+                    keep_backup  = $keepBackup
+                }
+        }
+
+        'SetDpiBatch' {
+            [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
+            Invoke-ModifyXcfBatch -Paths $paths -WorkingDir $workingDir -IncludeSubfolders $includeSub `
+                -Title "Druckauflösung ($targetDpi dpi)" `
+                -Options @{
+                    dpi         = $targetDpi
+                    keep_backup = $keepBackup
+                }
+        }
+
+        'Set300DpiBatch' {
+            [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
+            Invoke-ModifyXcfBatch -Paths $paths -WorkingDir $workingDir -IncludeSubfolders $includeSub `
+                -Title 'Druckauflösung (300 dpi)' `
+                -Options @{
+                    dpi         = 300.0
+                    keep_backup = $keepBackup
+                }
+        }
+
+        'ExportBatch' {
+            [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
+            Invoke-ExportWithProfile -Paths $paths -ProfileId $exportProf -CustomOutDir $exportDir
+        }
+
+        'ExportPrint24Cmyk' {
+            [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
+            Invoke-ExportWithProfile -Paths $paths -ProfileId 'print24_cmyk_tiff' -CustomOutDir $exportDir
+        }
+
+        'ExportSocialPack' {
+            [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
+            Invoke-ExportWithProfile -Paths $paths -ProfileId 'social_multi' -CustomOutDir $exportDir
+        }
+
+        'ExportKombiPack' {
+            [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
+            Invoke-ExportWithProfile -Paths $paths -ProfileId 'kombi_print_social' -CustomOutDir $exportDir
         }
 
         'CompressBatch' {
-            $paths = @($ctx.selectedItems | ForEach-Object { [string]$_.key } | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -Unique)
+            [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
             if ($paths.Count -eq 0) { throw 'Keine .xcf-Dateien ausgewählt.' }
             $ok = 0; $err = 0; [long]$savedTotal = 0; $idx = 0
-            foreach ($p in $paths) {
+            foreach ($fp in $paths) {
                 $idx++
                 $pct = [int][Math]::Round((($idx - 1) * 100.0) / $paths.Count)
-                Send-Progress $pct "Komprimiere ($idx/$($paths.Count)): $(Split-Path $p -Leaf)"
+                Send-Progress $pct "Komprimiere ($idx/$($paths.Count)): $(Split-Path $fp -Leaf)"
                 try {
-                    $res = Convert-XcfToGz -SourcePath $p -DeleteOriginal $deleteOrig -Prefix "[$idx/$($paths.Count)]"
+                    $res = Convert-XcfToGz -SourcePath $fp -DeleteOriginal $deleteOrig -Prefix "[$idx/$($paths.Count)]"
                     $savedTotal += $res.SavedBytes
                     $ok++
                 } catch {
@@ -559,8 +964,7 @@ try {
                     Send-Log "[$idx/$($paths.Count)] $($_.Exception.Message)" 'warn'
                 }
             }
-            Send-Progress 100 "Komprimierung fertig ($ok OK, $err übersprungen/Fehler)."
-            Send-Event @{ type = 'refresh' }
+            Invoke-ScanXcf -WorkingDir $workingDir -IncludeSubfolders $includeSub
             Send-Event @{
                 type  = 'message'
                 level = $(if ($err -gt 0) { 'warn' } else { 'info' })
@@ -570,23 +974,22 @@ try {
         }
 
         'DecompressBatch' {
-            $paths = @($ctx.selectedItems | ForEach-Object { [string]$_.key } | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -Unique)
+            [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
             if ($paths.Count -eq 0) { throw 'Keine .xcf.gz-Dateien ausgewählt.' }
             $ok = 0; $err = 0; $idx = 0
-            foreach ($p in $paths) {
+            foreach ($fp in $paths) {
                 $idx++
                 $pct = [int][Math]::Round((($idx - 1) * 100.0) / $paths.Count)
-                Send-Progress $pct "Entpacke ($idx/$($paths.Count)): $(Split-Path $p -Leaf)"
+                Send-Progress $pct "Entpacke ($idx/$($paths.Count)): $(Split-Path $fp -Leaf)"
                 try {
-                    Convert-GzToXcf -SourcePath $p -DeleteOriginal $deleteOrig -Prefix "[$idx/$($paths.Count)]"
+                    Convert-GzToXcf -SourcePath $fp -DeleteOriginal $deleteOrig -Prefix "[$idx/$($paths.Count)]"
                     $ok++
                 } catch {
                     $err++
                     Send-Log "[$idx/$($paths.Count)] $($_.Exception.Message)" 'warn'
                 }
             }
-            Send-Progress 100 "Entpacken fertig ($ok OK, $err übersprungen/Fehler)."
-            Send-Event @{ type = 'refresh' }
+            Invoke-ScanXcf -WorkingDir $workingDir -IncludeSubfolders $includeSub
             Send-Event @{
                 type  = 'message'
                 level = $(if ($err -gt 0) { 'warn' } else { 'info' })
