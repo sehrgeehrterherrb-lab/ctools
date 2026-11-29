@@ -8,9 +8,11 @@ Unterstützt:
   2) export_profile – Profil-basierter Multi-Format-Export in einem einzigen Durchlauf pro XCF
 """
 
+import glob
 import json
 import os
 import shutil
+import subprocess
 import sys
 import traceback
 
@@ -208,6 +210,55 @@ def find_cmyk_icc(job):
         if os.path.isfile(c):
             return c
     return None
+
+
+def find_ghostscript(job):
+    explicit = str(job.get('gs_exe', '') or '').strip()
+    if explicit and os.path.isfile(explicit):
+        return explicit
+    env_gs = os.environ.get('GS_EXE', '').strip()
+    if env_gs and os.path.isfile(env_gs):
+        return env_gs
+    matches = sorted(
+        glob.glob(r'C:\Program Files\gs\*\bin\gswin64c.exe') +
+        glob.glob(r'C:\Program Files (x86)\gs\*\bin\gswin32c.exe'),
+        reverse=True
+    )
+    for m in matches:
+        if os.path.isfile(m):
+            return m
+    return shutil.which('gswin64c.exe') or shutil.which('gswin64c')
+
+
+def convert_pdf_to_cmyk(gs_exe, src_rgb_pdf, dst_cmyk_pdf, icc_path, render_intent=1):
+    read_allow = f"{src_rgb_pdf};{icc_path}"
+    cmd = [
+        gs_exe,
+        '-dSAFER',
+        f'--permit-file-read={read_allow}',
+        f'--permit-file-write={dst_cmyk_pdf}',
+        '-dBATCH',
+        '-dNOPAUSE',
+        '-dNOPROMPT',
+        '-sDEVICE=pdfwrite',
+        '-dCompatibilityLevel=1.7',
+        '-sColorConversionStrategy=CMYK',
+        f'-sOutputICCProfile={icc_path}',
+        f'-dRenderIntent={int(render_intent)}',
+        '-dBlackPtComp=1',
+        '-dAutoFilterColorImages=false',
+        '-dColorImageFilter=/FlateEncode',
+        '-dAutoFilterGrayImages=false',
+        '-dGrayImageFilter=/FlateEncode',
+        '-dPassThroughJPEGImages=false',
+        f'-sOutputFile={dst_cmyk_pdf}',
+        src_rgb_pdf,
+    ]
+    creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=creationflags)
+    if proc.returncode != 0 or not os.path.isfile(dst_cmyk_pdf) or os.path.getsize(dst_cmyk_pdf) < 100:
+        err_out = (proc.stderr or proc.stdout or b'').decode('utf-8', errors='replace').strip()
+        raise RuntimeError(f"Ghostscript CMYK-PDF-Konvertierung fehlgeschlagen (Exit {proc.returncode}): {err_out}")
 
 
 def run_modify_xcf(job):
@@ -470,11 +521,39 @@ def export_single_target(pdb, master_img, src_path, target, job, cmyk_icc):
             cfg = proc.create_config()
             cfg.set_property('run-mode', Gimp.RunMode.NONINTERACTIVE)
             cfg.set_property('image', work)
-            cfg.set_property('file', gfile)
             cfg.set_property('ignore-hidden', True)
             cfg.set_property('apply-masks', True)
             cfg.set_property('vectorize', True)
-            res = proc.run(cfg)
+            cfg.set_property('convert-text-layers', True)
+
+            if want_cmyk:
+                gs_exe = find_ghostscript(job)
+                if not gs_exe:
+                    raise RuntimeError("Ghostscript (gswin64c.exe) wurde nicht gefunden – erforderlich für CMYK-PDF-Export.")
+                if not cmyk_icc or not os.path.isfile(cmyk_icc):
+                    raise RuntimeError("CMYK-ICC-Profil (ISOcoated_v2_eci.icc) wurde nicht gefunden – erforderlich für CMYK-PDF-Export.")
+                tmp_rgb_pdf = os.path.join(out_dir, f".ctools_tmp_rgb_{os.getpid()}.pdf")
+                try:
+                    if os.path.exists(tmp_rgb_pdf):
+                        os.remove(tmp_rgb_pdf)
+                    cfg.set_property('file', Gio.File.new_for_path(tmp_rgb_pdf))
+                    res = proc.run(cfg)
+                    status = res.index(0)
+                    if status != Gimp.PDBStatusType.SUCCESS or not os.path.isfile(tmp_rgb_pdf):
+                        raise RuntimeError(f"GIMP RGB-PDF-Zwischenexport fehlgeschlagen (Status={status})")
+                    intent_str = str(target.get('render_intent', 'relative')).lower()
+                    intent_code = 0 if intent_str == 'perceptual' else 1
+                    convert_pdf_to_cmyk(gs_exe, tmp_rgb_pdf, out_path, cmyk_icc, render_intent=intent_code)
+                    return out_path
+                finally:
+                    if os.path.exists(tmp_rgb_pdf):
+                        try:
+                            os.remove(tmp_rgb_pdf)
+                        except Exception:
+                            pass
+            else:
+                cfg.set_property('file', gfile)
+                res = proc.run(cfg)
         else:
             raise RuntimeError(f"Unbekanntes Zielformat: {fmt}")
 

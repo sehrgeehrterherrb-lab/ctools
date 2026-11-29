@@ -1,18 +1,60 @@
 {
   "profiles": [
     {
-      "id": "kombi_print_social",
-      "label": "Kombi-Paket: ★ print24 CMYK-TIFF + Social JPG & WebP",
-      "description": "Öffnet die XCF einmal und exportiert gleichzeitig die fertige ★ print24 Druckdatei (CMYK ISO Coated v2, 8-Bit, 300 dpi) sowie skalierte Social-Media-Versionen (JPG 2048 px + WebP 1080 px in sRGB).",
+      "id": "print24_cmyk_pdf",
+      "label": "★ print24 CMYK-PDF (ISO Coated v2, 8-Bit, 300 dpi)",
+      "description": "Druckfertiges 4/4-CMYK-PDF (GIMP → Ghostscript mit ISO Coated v2, Flate verlustfrei, Schriften in Pfade, 300 dpi) – direkt bereit für Sammeldruck & ★ print24.",
       "targets": [
         {
           "suffix": "_print24_cmyk",
-          "format": "tiff",
+          "format": "pdf",
           "dpi": 300,
           "bit_depth": 8,
           "flatten": true,
           "color_mode": "cmyk_isocoated_v2",
-          "tiff_compression": "lzw"
+          "render_intent": "relative"
+        }
+      ]
+    },
+    {
+      "id": "print24_pdf_jpg",
+      "label": "★ print24 CMYK-PDF + Kontroll-JPG (8-Bit, 300 dpi)",
+      "description": "Erzeugt ein druckfertiges CMYK-PDF (ISO Coated v2, 300 dpi) plus ein kompaktes Kontroll-JPG (sRGB).",
+      "targets": [
+        {
+          "suffix": "_print24_cmyk",
+          "format": "pdf",
+          "dpi": 300,
+          "bit_depth": 8,
+          "flatten": true,
+          "color_mode": "cmyk_isocoated_v2",
+          "render_intent": "relative"
+        },
+        {
+          "suffix": "_kontrolle",
+          "format": "jpg",
+          "max_long_side": 1600,
+          "dpi": 150,
+          "bit_depth": 8,
+          "flatten": true,
+          "color_mode": "srgb",
+          "quality": 90
+        }
+      ]
+    },
+    {
+      "id": "kombi_print_social",
+      "label": "Kombi-Paket: ★ print24 CMYK-PDF + Social JPG & WebP",
+      "description": "Öffnet die XCF einmal und exportiert gleichzeitig das druckfertige ★ print24 CMYK-PDF (ISO Coated v2, 8-Bit, 300 dpi) sowie Social-Media-Versionen (JPG 2048 px + WebP 1080 px in sRGB).",
+      "targets": [
+        {
+          "suffix": "_print24_cmyk",
+          "format": "pdf",
+          "dpi": 300,
+          "bit_depth": 8,
+          "flatten": true,
+          "color_mode": "cmyk_isocoated_v2",
+          "render_intent": "relative"
         },
         {
           "suffix": "_social_2048",
@@ -49,31 +91,6 @@
           "flatten": true,
           "color_mode": "cmyk_isocoated_v2",
           "tiff_compression": "lzw"
-        }
-      ]
-    },
-    {
-      "id": "print24_pdf_jpg",
-      "label": "★ print24 Druck-PDF + Kontroll-JPG (8-Bit, 300 dpi)",
-      "description": "Erzeugt ein flaches Druck-PDF bei 300 dpi (kombinierbar mit PDF2CMYK / Sammeldruck) plus ein kompaktes Kontroll-JPG.",
-      "targets": [
-        {
-          "suffix": "_print24",
-          "format": "pdf",
-          "dpi": 300,
-          "bit_depth": 8,
-          "flatten": true,
-          "color_mode": "srgb"
-        },
-        {
-          "suffix": "_kontrolle",
-          "format": "jpg",
-          "max_long_side": 1600,
-          "dpi": 150,
-          "bit_depth": 8,
-          "flatten": true,
-          "color_mode": "srgb",
-          "quality": 90
         }
       ]
     },

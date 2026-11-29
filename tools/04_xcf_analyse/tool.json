@@ -146,12 +146,13 @@
           "type": "select",
           "id": "exportProfile",
           "label": "Profil:",
-          "width": 215,
-          "default": "kombi_print_social",
+          "width": 225,
+          "default": "print24_cmyk_pdf",
           "options": [
-            { "value": "kombi_print_social", "label": "Kombi: ★ print24 + Social" },
+            { "value": "print24_cmyk_pdf",   "label": "★ print24 CMYK-PDF (ISO v2)" },
+            { "value": "print24_pdf_jpg",    "label": "★ print24 CMYK-PDF + Kontroll-JPG" },
+            { "value": "kombi_print_social", "label": "Kombi: ★ print24 CMYK-PDF + Social" },
             { "value": "print24_cmyk_tiff",  "label": "★ print24 CMYK-TIFF (ISO v2)" },
-            { "value": "print24_pdf_jpg",    "label": "★ print24 PDF + Kontroll-JPG" },
             { "value": "social_multi",       "label": "Social Multi-Pack (JPG/WebP/PNG)" },
             { "value": "fineart_print",      "label": "Fine-Art 16-Bit (TIFF + PNG)" },
             { "value": "freisteller_png",    "label": "Freisteller transparent (PNG/WebP)" }

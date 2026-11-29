@@ -229,6 +229,22 @@ function Find-GimpConsole {
     return $best
 }
 
+function Find-GhostscriptExe {
+    if ($env:GS_EXE -and (Test-Path -LiteralPath $env:GS_EXE -PathType Leaf)) {
+        return $env:GS_EXE
+    }
+    $gsRoot = Join-Path $env:ProgramFiles 'gs'
+    if (Test-Path -LiteralPath $gsRoot) {
+        $found = Get-ChildItem -LiteralPath $gsRoot -Filter 'gswin64c.exe' -File -Recurse -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+        if ($found) { return $found.FullName }
+    }
+    $cmd = Get-Command 'gswin64c.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd -and $cmd.Source) { return $cmd.Source }
+    return ''
+}
+
 function Get-Print24FormatInfo {
     param([int]$WidthPx, [int]$HeightPx, [double]$DpiX, [bool]$HasResolution)
     if ($WidthPx -le 0 -or $HeightPx -le 0) {
@@ -523,6 +539,12 @@ function Build-AnalyzedRow {
 
     # Direkte Einzeldatei-Exporte
     $actions.Add(@{
+        label   = '★ print24 CMYK-PDF Export'
+        action  = 'ExportPrint24Pdf'
+        style   = 'primary'
+        confirm = "Druckfertiges ★ print24 CMYK-PDF (ISO Coated v2, 8-Bit, 300 dpi – direkt für Sammeldruck) exportieren?`n$($Info.Name)"
+    })
+    $actions.Add(@{
         label   = 'Export (Profil oben)'
         action  = 'ExportBatch'
         style   = 'accent'
@@ -531,7 +553,6 @@ function Build-AnalyzedRow {
     $actions.Add(@{
         label   = '★ print24 CMYK-TIFF Export'
         action  = 'ExportPrint24Cmyk'
-        style   = 'primary'
         confirm = "Druckfertiges ★ print24 CMYK-TIFF (ISO Coated v2, 8-Bit, 300 dpi) für diese Datei exportieren?`n$($Info.Name)"
     })
     $actions.Add(@{
@@ -1008,6 +1029,7 @@ function Invoke-ExportWithProfile {
         profile           = $prof
         custom_output_dir = $cleanOut
         overwrite_exports = $false
+        gs_exe            = (Find-GhostscriptExe)
     }
 
     [string[]]$exportedList = @()
@@ -1064,7 +1086,7 @@ try {
     $targetPrec = if ($p -and $p.PSObject.Properties['targetPrecision'] -and $p.targetPrecision) { [string]$p.targetPrecision } else { 'u16_non_linear' }
     $targetProf = if ($p -and $p.PSObject.Properties['targetProfile'] -and $p.targetProfile) { [string]$p.targetProfile } else { 'keep' }
     $targetDpi  = if ($p -and $p.PSObject.Properties['targetDpi'] -and $p.targetDpi) { [double]$p.targetDpi } else { 300.0 }
-    $exportProf = if ($p -and $p.PSObject.Properties['exportProfile'] -and $p.exportProfile) { [string]$p.exportProfile } else { 'kombi_print_social' }
+    $exportProf = if ($p -and $p.PSObject.Properties['exportProfile'] -and $p.exportProfile) { [string]$p.exportProfile } else { 'print24_cmyk_pdf' }
     $exportDir  = if ($p -and $p.PSObject.Properties['exportDir'] -and $p.exportDir) { [string]$p.exportDir } else { '' }
     $openExpDir = if ($p -and $p.PSObject.Properties['openExportFolder']) { ($p.openExportFolder -eq $true) } else { $true }
 
@@ -1175,6 +1197,11 @@ try {
         'ExportBatch' {
             [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
             Invoke-ExportWithProfile -Paths $paths -ProfileId $exportProf -CustomOutDir $exportDir -OpenFolder $openExpDir
+        }
+
+        'ExportPrint24Pdf' {
+            [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
+            Invoke-ExportWithProfile -Paths $paths -ProfileId 'print24_cmyk_pdf' -CustomOutDir $exportDir -OpenFolder $openExpDir
         }
 
         'ExportPrint24Cmyk' {
