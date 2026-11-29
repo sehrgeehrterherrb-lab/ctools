@@ -1,6 +1,6 @@
 {
   "id": "pdf2cmyk",
-  "title": "PDF2CMYK",
+  "title": "PDF → CMYK",
   "description": "Konvertiert RGB-PDFs per Ghostscript und ECI-ICC-Profil nach CMYK – mit wählbarer Komprimierung, Auflösung (DPI) und Zielordner.",
   "script": "run.ps1",
   "onActivateAction": "ListPdfs",

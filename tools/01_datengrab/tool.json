@@ -1,6 +1,6 @@
 {
   "id": "datengrab",
-  "title": "Speicherplatz",
+  "title": "Speicher & Archiv",
   "description": "Unterordner auswählen (Doppelklick zum Öffnen) und sicher per NTFS-Junction auf die große Platte auslagern oder zurückholen.",
   "script": "run.ps1",
   "onActivateAction": "ListSubfolders",
