@@ -1,0 +1,30 @@
+# ctools-Modul: <MODUL_ID> (Eigenes Unterprojekt)
+
+Du arbeitest **isoliert** am ctools-Modul `<MODUL_ID>` (<Kurzbeschreibung>).
+
+## Grenzen & Leitlinien
+- **Nur diesen Ordner bearbeiten:** Die Host-GUI (`../../ctools.ps1`) und andere Module werden hier **nicht** verändert.
+- **Technik:** Windows PowerShell 5.1 nativ (keine zusätzlichen Runtimes), KISS-Prinzip.
+- **★ print24-Regeln (bei Druck-/Grafik-/Export-Bezug immer hervorheben):**
+  - GIMP-Master: **16-Bit Ganzzahl**; finaler Druck-Export (**★ print24**): **8-Bit**, **4/4 CMYK** (`ISO Coated v2` Bilderdruck / `PSO Uncoated` Offset), **≥ 300 dpi**, **2 mm Beschnitt**, **1,5 mm Sicherheitsabstand**, Schriften in Pfade, keine Schnittmarken/Formulare, Sammel-PDF max. **1 GB**.
+- **Datensicherheit:** Bestehende Dateien nicht blind überschreiben; destruktive Aktionen nur mit Bestätigung/Prüfung.
+- **Git:** `git add .`, `git commit`, `git push` funktionieren direkt aus diesem Ordner heraus (gehört zum Haupt-Repo `ctools`). Vor Start kurz `git log -n 5 --oneline .` prüfen.
+
+## Plugin-API Kurzreferenz (Host ↔ Modul)
+- **Aufruf:** `powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File run.ps1 -ContextFile <temp.json>`
+- **Input (`ContextFile` UTF-8 JSON):** `action`, `workingDir`, `toolDir`, `params`, `selectedItems` (`[{key, checked, row}]`), `allItems`.
+- **Output (`stdout`, UTF-8 JSON-Lines via `ConvertTo-Json -Depth 10 -Compress`):**
+  - `{"type":"stats","items":[{"label","value","sub","tone":"normal|ok|warn|danger"}]}`
+  - `{"type":"table","selectable":true,"keyField":"Path","columns":[{"field","header","width","editable","sortField","type"}],"rows":[{"...","_checked":true,"_rowTone":"junction|ok|warn","_details":{"title","items":[{"label","value","tone","explain"}],"actions":[{"label","type":"openFile"|"action":"...","style":"primary|accent","confirm":"..."}]}}]}`
+  - `{"type":"progress","percent":0..100|"(-1)","text":"..."}`
+  - `{"type":"log","level":"info|ok|warn|error","text":"..."}`
+  - `{"type":"message","level":"info|warn|error","title":"...","text":"..."}`
+  - `{"type":"refresh"}`
+- **`tool.json` Controls:** `button` (`style`: `default|primary|accent|danger`, `requiresSelection`, `confirm`), `number`, `text`, `folder` (`default:"{workingDir}"`), `select` (`options` oder `optionsFrom`), `checkbox`.
+
+## Eigenständig testen (ohne GUI)
+```powershell
+@{ action='<AKTION>'; workingDir='C:\Test\ctools_quelle'; toolDir=(Get-Location).Path; params=@{}; selectedItems=@() } | ConvertTo-Json | Set-Content .\test_ctx.json -Encoding UTF8
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -ContextFile .\test_ctx.json
+Remove-Item .\test_ctx.json -Force
+```
