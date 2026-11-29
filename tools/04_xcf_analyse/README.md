@@ -6,7 +6,7 @@ Du arbeitest **isoliert** am ctools-Modul `04_xcf_analyse` (XCF-Schnellinspektor
 - **Nur diesen Ordner bearbeiten:** Die Host-GUI (`../../ctools.ps1`) und andere Module liegen außerhalb deines Zuständigkeitsbereichs und werden hier **nicht** verändert.
 - **Kein Auto-Scan beim Öffnen:** `tool.json` besitzt bewusst **kein** `onActivateAction` – die Suche startet erst per Klick auf `XCF scannen`.
 - **Technik & goldene XCF-Regel:**
-  - **Auslesen (Schnellanalyse):** Windows PowerShell 5.1 + eingebetteter C#-Stream-Parser (`xcf_reader.cs`) – liest Header, Farbprofil, DPI, Kompression sowie alle Ebenen (inkl. Gruppen, Textebenen, Übergrößen und 100 %-Transparenz-Prüfung) in wenigen Millisekunden pro Datei ohne GIMP-Start.
+  - **Auslesen (Schnellanalyse):** Windows PowerShell 5.1 + eingebetteter C#-Stream-Parser (`xcf_reader.cs`) – liest Header, Farbprofil, DPI, Kompression sowie alle Ebenen (inkl. Gruppen, Textebenen, Übergrößen und 100 %-Transparenz-Prüfung) in wenigen Millisekunden pro Datei ohne GIMP-Start. Für `.xcf.gz` gibt es im Detailfenster den Button `Ebenen tiefenanalysieren (.xcf.gz)` mit lokalem JSON-Cache (`%LOCALAPPDATA%\ctools\xcf_gz_cache.json`, automatische Invalidierung bei Größen-/Zeitstempeländerung).
   - **Schreiben & Exportieren:** **Ausschließlich über `gimp-console-3.x.exe`** (`gimp_engine.py`, Python-Fu 3) – niemals mit Drittanbieter-Tools (wie ImageMagick) in XCF-Dateien schreiben!
   - **Container-Komprimierung (`.xcf` ↔ `.xcf.gz`):** 100 % verlustfreier Gzip-Stream mit verbindlicher **SHA-256-Gegenprüfung** vor optionalem Löschen des Originals.
 - **Produktiv-Root:** `C:\Users\carme\Desktop\Bildbearbeitung`
