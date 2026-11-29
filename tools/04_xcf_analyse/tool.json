@@ -5,12 +5,12 @@
   "script": "run.ps1",
   "ribbon": [
     {
-      "group": "Suche",
+      "group": "Suche & Sicherheit",
       "controls": [
         {
           "type": "checkbox",
           "id": "includeSubfolders",
-          "label": "Unterordner einschließen",
+          "label": "Unterordner",
           "default": true
         },
         {
@@ -20,44 +20,59 @@
           "action": "ScanXcf",
           "style": "primary",
           "tooltip": "Startet die Schnellanalyse im aktuellen Ordner (kein automatischer Start beim Öffnen)"
+        },
+        {
+          "type": "checkbox",
+          "id": "deleteOriginal",
+          "label": "Original/.bak löschen",
+          "default": false
         }
       ]
     },
     {
-      "group": "XCF-Pflege & Reparatur (Batch via GIMP Console)",
+      "group": "Farbtiefe & Profil",
       "controls": [
-        {
-          "type": "checkbox",
-          "id": "deleteOriginal",
-          "label": "Original/.bak nach Prüfung löschen",
-          "default": false
-        },
         {
           "type": "select",
           "id": "targetPrecision",
-          "label": "Farbtiefe:",
-          "width": 205,
+          "label": "Tiefe:",
+          "width": 170,
           "default": "u16_non_linear",
           "options": [
-            { "value": "u16_non_linear", "label": "16-Bit Ganzzahl (Master empfohlen)" },
+            { "value": "u16_non_linear", "label": "16-Bit Ganzzahl (Master)" },
             { "value": "u16_linear",     "label": "16-Bit Linear" },
             { "value": "u8_non_linear",  "label": "8-Bit Ganzzahl" },
-            { "value": "keep",           "label": "Unverändert lassen" }
+            { "value": "keep",           "label": "Unverändert" }
           ]
         },
         {
           "type": "select",
           "id": "targetProfile",
           "label": "Profil:",
-          "width": 155,
+          "width": 135,
           "default": "keep",
           "options": [
-            { "value": "keep",        "label": "Profil behalten" },
+            { "value": "keep",        "label": "Beibehalten" },
             { "value": "srgb",        "label": "Standard sRGB" },
             { "value": "adobe_rgb",   "label": "Adobe RGB (1998)" },
             { "value": "srgb_linear", "label": "Linear sRGB" }
           ]
         },
+        {
+          "type": "button",
+          "id": "btnBatchPrecision",
+          "label": "Anwenden",
+          "action": "BatchChangePrecision",
+          "style": "primary",
+          "requiresSelection": true,
+          "tooltip": "Ausgewählte XCF-Dateien per GIMP 3 Console auf gewählte Farbtiefe und Farbprofil umstellen",
+          "confirm": "Ausgewählte XCF-Dateien per GIMP Console auf die gewählte Farbtiefe / das Farbprofil umstellen?"
+        }
+      ]
+    },
+    {
+      "group": "DPI",
+      "controls": [
         {
           "type": "number",
           "id": "targetDpi",
@@ -65,35 +80,7 @@
           "default": 300,
           "min": 72,
           "max": 2400,
-          "width": 65
-        },
-        {
-          "type": "button",
-          "id": "btnBatchPrecision",
-          "label": "Farbtiefe/Profil setzen",
-          "action": "BatchChangePrecision",
-          "style": "primary",
-          "requiresSelection": true,
-          "tooltip": "Ausgewählte XCFs per GIMP 3 Console auf die gewählte Farbtiefe und das Farbprofil umstellen",
-          "confirm": "Ausgewählte XCF-Dateien per GIMP Console auf die gewählte Farbtiefe / das Farbprofil umstellen?"
-        },
-        {
-          "type": "button",
-          "id": "btnBatchCrop",
-          "label": "Ebenen zuschneiden",
-          "action": "CropLayersBatch",
-          "requiresSelection": true,
-          "tooltip": "Überstehende Ebenen (ohne Text-/Gruppenverlust) per GIMP Console exakt auf Leinwandgröße zuschneiden",
-          "confirm": "Überstehende Ebenen in den ausgewählten XCF-Dateien per GIMP Console auf Bildgröße zuschneiden?"
-        },
-        {
-          "type": "button",
-          "id": "btnBatchEmpty",
-          "label": "Leere Ebenen löschen",
-          "action": "DeleteEmptyLayersBatch",
-          "requiresSelection": true,
-          "tooltip": "100 % transparente Ebenen und leere Ebenengruppen per GIMP Console entfernen",
-          "confirm": "Komplett leere Ebenen/Gruppen in den ausgewählten XCF-Dateien per GIMP Console löschen?"
+          "width": 60
         },
         {
           "type": "button",
@@ -103,7 +90,35 @@
           "requiresSelection": true,
           "tooltip": "Druckauflösung (DPI) ohne Neuberechnung der Pixel in den ausgewählten XCF-Dateien setzen",
           "confirm": "Druckauflösung (DPI) in den ausgewählten XCF-Dateien per GIMP Console setzen?"
+        }
+      ]
+    },
+    {
+      "group": "Ebenen",
+      "controls": [
+        {
+          "type": "button",
+          "id": "btnBatchCrop",
+          "label": "Zuschneiden",
+          "action": "CropLayersBatch",
+          "requiresSelection": true,
+          "tooltip": "Überstehende Ebenen (ohne Text-/Gruppenverlust) per GIMP Console exakt auf Bildgröße zuschneiden",
+          "confirm": "Überstehende Ebenen in den ausgewählten XCF-Dateien per GIMP Console auf Bildgröße zuschneiden?"
         },
+        {
+          "type": "button",
+          "id": "btnBatchEmpty",
+          "label": "Leere löschen",
+          "action": "DeleteEmptyLayersBatch",
+          "requiresSelection": true,
+          "tooltip": "100 % transparente Ebenen und leere Ebenengruppen per GIMP Console entfernen",
+          "confirm": "Komplett leere Ebenen/Gruppen in den ausgewählten XCF-Dateien per GIMP Console löschen?"
+        }
+      ]
+    },
+    {
+      "group": "Kompression",
+      "controls": [
         {
           "type": "button",
           "id": "btnCompress",
@@ -125,38 +140,38 @@
       ]
     },
     {
-      "group": "Multi-Export (Profile)",
+      "group": "Multi-Export",
       "controls": [
         {
           "type": "select",
           "id": "exportProfile",
-          "label": "Export-Profil:",
-          "width": 285,
+          "label": "Profil:",
+          "width": 215,
           "default": "kombi_print_social",
           "options": [
-            { "value": "kombi_print_social", "label": "Kombi: ★ print24 CMYK-TIFF + Social JPG & WebP" },
-            { "value": "print24_cmyk_tiff",  "label": "★ print24 Druckerei: CMYK-TIFF (ISO Coated v2)" },
-            { "value": "print24_pdf_jpg",    "label": "★ print24 Druck-PDF + Kontroll-JPG (300 dpi)" },
-            { "value": "social_multi",       "label": "Social-Media-Paket (JPG 2048 + WebP + PNG)" },
-            { "value": "fineart_print",      "label": "Rahmen-Print / Fine-Art (16-Bit TIFF + PNG)" },
-            { "value": "freisteller_png",    "label": "Freisteller / Merch (PNG + WebP transparent)" }
+            { "value": "kombi_print_social", "label": "Kombi: ★ print24 + Social" },
+            { "value": "print24_cmyk_tiff",  "label": "★ print24 CMYK-TIFF (ISO v2)" },
+            { "value": "print24_pdf_jpg",    "label": "★ print24 PDF + Kontroll-JPG" },
+            { "value": "social_multi",       "label": "Social Multi-Pack (JPG/WebP/PNG)" },
+            { "value": "fineart_print",      "label": "Fine-Art 16-Bit (TIFF + PNG)" },
+            { "value": "freisteller_png",    "label": "Freisteller transparent (PNG/WebP)" }
           ]
         },
         {
           "type": "folder",
           "id": "exportDir",
-          "label": "Ziel (leer=neben XCF):",
+          "label": "Ziel:",
           "default": "",
-          "width": 175
+          "width": 135
         },
         {
           "type": "button",
           "id": "btnExportBatch",
-          "label": "Auswahl exportieren",
+          "label": "Exportieren",
           "action": "ExportBatch",
           "style": "accent",
           "requiresSelection": true,
-          "tooltip": "Öffnet jede ausgewählte XCF einmal in GIMP Console und exportiert alle Zielformate des gewählten Profils",
+          "tooltip": "Öffnet jede ausgewählte XCF einmal in GIMP Console und exportiert alle Zielformate des gewählten Profils (leeres Ziel = Export-Unterordner neben XCF)",
           "confirm": "Ausgewählte XCF-Dateien mit dem gewählten Export-Profil exportieren?"
         }
       ]
