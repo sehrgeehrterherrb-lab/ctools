@@ -1841,9 +1841,12 @@ function Invoke-UpdateCheck {
 
 # --- UI-Events ---
 $ribbonTabs.add_SelectionChanged({
+    param($sender, $e)
+    # WPF-Bubbling abfangen: ComboBox-SelectionChanged im Ribbon-Inhalt darf keinen Tab-Wechsel auslösen!
+    if ($e.OriginalSource -ne $ribbonTabs) { return }
     if ($ribbonTabs.SelectedItem -is [System.Windows.Controls.TabItem]) {
         $tool = $ribbonTabs.SelectedItem.Tag
-        if ($null -eq $tool) { return }
+        if ($null -eq $tool -or $tool -eq $script:ActiveTool) { return }
         $script:ActiveTool = $tool
         $txtToolHint.Text = $tool.Description
         $statsPanel.Children.Clear()
