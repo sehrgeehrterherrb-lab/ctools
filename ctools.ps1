@@ -1944,7 +1944,7 @@ function Get-FilePreviewImage {
     if ($script:PreviewCache.ContainsKey($FilePath)) { return $script:PreviewCache[$FilePath] }
 
     $ext = [System.IO.Path]::GetExtension($FilePath).ToLowerInvariant()
-    if ($ext -notin @('.pdf', '.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff', '.mp4', '.mov')) { return $null }
+    if ($ext -notin @('.pdf', '.xcf', '.psd', '.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff', '.mp4', '.mov')) { return $null }
 
     $pngBytes = $null
     # Stufe 1: Windows Shell / PowerToys Thumbnail-Cache (~15 ms)
