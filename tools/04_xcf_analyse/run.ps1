@@ -1247,7 +1247,7 @@ try {
             Send-Event @{
                 type  = 'message'
                 level = $(if ($err -gt 0) { 'warn' } else { 'info' })
-                title = 'XCF-Analyse – Komprimierung'
+                title = 'GIMP Werkstatt – Komprimierung'
                 text  = "Verlustfreie Komprimierung abgeschlossen (SHA-256 geprüft).`nErfolgreich: $ok`nÜbersprungen/Fehler: $err`nGespart: $(Format-Bytes $savedTotal)"
             }
         }
@@ -1272,7 +1272,7 @@ try {
             Send-Event @{
                 type  = 'message'
                 level = $(if ($err -gt 0) { 'warn' } else { 'info' })
-                title = 'XCF-Analyse – Entpacken'
+                title = 'GIMP Werkstatt – Entpacken'
                 text  = "Entpacken abgeschlossen.`nErfolgreich: $ok`nÜbersprungen/Fehler: $err"
             }
         }
@@ -1283,6 +1283,6 @@ try {
     }
 } catch {
     Send-Log $_.Exception.Message 'error'
-    Send-Event @{ type = 'message'; level = 'error'; title = 'XCF-Analyse – Fehler'; text = $_.Exception.Message }
+    Send-Event @{ type = 'message'; level = 'error'; title = 'GIMP Werkstatt – Fehler'; text = $_.Exception.Message }
     exit 1
 }

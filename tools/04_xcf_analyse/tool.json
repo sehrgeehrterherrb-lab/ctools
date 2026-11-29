@@ -1,6 +1,6 @@
 {
   "id": "xcf_analyse",
-  "title": "XCF-Analyse",
+  "title": "GIMP Werkstatt",
   "description": "Schnellanalyse für GIMP-3-Dateien (.xcf / .xcf.gz) auf 32-Bit, übergroße & komplett leere Ebenen, ungenügende Kompression, DPI & ★ print24 Maße – inkl. GIMP-Console-Reparatur & Multi-Export-Profilen.",
   "script": "run.ps1",
   "ribbon": [
