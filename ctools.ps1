@@ -424,7 +424,10 @@ $script:UpdateRunner = $null
         <DockPanel x:Name="SelectionBar" Grid.Row="2" Margin="12,8,12,2" Visibility="Collapsed">
             <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
                 <Button x:Name="BtnSelectAll" Content="Alle auswählen" Style="{StaticResource HeaderBtn}" Margin="0,0,6,0"/>
-                <Button x:Name="BtnSelectNone" Content="Auswahl aufheben" Style="{StaticResource HeaderBtn}" Margin="0,0,10,0"/>
+                <Button x:Name="BtnSelectNone" Content="Auswahl aufheben" Style="{StaticResource HeaderBtn}" Margin="0,0,6,0"/>
+                <Button x:Name="BtnClearFilters" Content="Filter löschen" Style="{StaticResource HeaderBtn}" Margin="0,0,10,0"
+                        Background="#EFF6FF" Foreground="#1D4ED8" BorderBrush="#93C5FD" Visibility="Collapsed"
+                        ToolTip="Alle aktiven Spaltenfilter zurücksetzen"/>
                 <TextBlock x:Name="TxtSelectionCount" Text="0 ausgewählt" VerticalAlignment="Center" Foreground="#475569" FontSize="12"/>
             </StackPanel>
             <TextBlock x:Name="TxtToolHint" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="#64748B" FontSize="12"/>
@@ -595,10 +598,11 @@ $txtPreviewReason      = $window.FindName('TxtPreviewReason')
 $txtPreviewCaption     = $window.FindName('TxtPreviewCaption')
 $btnOpenPreviewFile = $window.FindName('BtnOpenPreviewFile')
 $statsPanel         = $window.FindName('StatsPanel')
-$selectionBar       = $window.FindName('SelectionBar')
-$btnSelectAll       = $window.FindName('BtnSelectAll')
-$btnSelectNone      = $window.FindName('BtnSelectNone')
-$txtSelectionCount  = $window.FindName('TxtSelectionCount')
+$selectionBar          = $window.FindName('SelectionBar')
+$btnSelectAll          = $window.FindName('BtnSelectAll')
+$btnSelectNone         = $window.FindName('BtnSelectNone')
+$btnClearFilters       = $window.FindName('BtnClearFilters')
+$txtSelectionCount     = $window.FindName('TxtSelectionCount')
 $txtToolHint        = $window.FindName('TxtToolHint')
 $mainGrid           = $window.FindName('MainGrid')
 $statusFolderBorder = $window.FindName('StatusFolderBorder')
@@ -666,11 +670,16 @@ function Update-SelectionCounter {
         return
     }
     $checked = 0
+    $visible = $script:CurrentTable.DefaultView.Count
     $total = $script:CurrentTable.Rows.Count
-    foreach ($r in $script:CurrentTable.Rows) {
-        if ($r['_checked'] -eq $true) { $checked++ }
+    foreach ($drv in $script:CurrentTable.DefaultView) {
+        if ($drv['_checked'] -eq $true) { $checked++ }
     }
-    $txtSelectionCount.Text = "$checked von $total ausgewählt"
+    if ($visible -lt $total) {
+        $txtSelectionCount.Text = "$checked von $visible sichtbar ausgewählt ($total gesamt)"
+    } else {
+        $txtSelectionCount.Text = "$checked von $total ausgewählt"
+    }
 
     # Buttons mit requiresSelection aktivieren/deaktivieren
     if ($null -ne $script:ActiveTool -and $script:ToolButtons.ContainsKey($script:ActiveTool.Id)) {
@@ -1120,13 +1129,252 @@ function Render-Stats {
     Set-StatsSidebarVisible -Visible $true
 }
 
+$script:ActiveColumnFilters = @{} # fieldName -> HashSet[string]
+$script:FilterButtons = @{}       # fieldName -> Button
+$script:ActiveFilterPopup = $null
+
+function Apply-TableFilters {
+    if ($null -eq $script:CurrentTable) { return }
+    $bc = New-Object System.Windows.Media.BrushConverter
+    $parts = New-Object 'System.Collections.Generic.List[string]'
+
+    foreach ($kv in $script:ActiveColumnFilters.GetEnumerator()) {
+        $colName = [string]$kv.Key
+        $allowed = @($kv.Value)
+        $escapedCol = '[' + ($colName -replace '\]', '\]') + ']'
+        if ($allowed.Count -eq 0) {
+            [void]$parts.Add('1 = 0')
+            continue
+        }
+        $isNumericCol = ($script:CurrentTable.Columns.Contains($colName) -and $script:CurrentTable.Columns[$colName].DataType -eq [double])
+        $orConds = New-Object 'System.Collections.Generic.List[string]'
+        $quotedVals = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($v in $allowed) {
+            $sv = [string]$v
+            if ($isNumericCol) {
+                $numVal = 0.0
+                if ([double]::TryParse($sv.Replace(',', '.'), [System.Globalization.NumberStyles]::Any, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$numVal)) {
+                    [void]$quotedVals.Add($numVal.ToString([System.Globalization.CultureInfo]::InvariantCulture))
+                }
+            } else {
+                if ($sv -eq '') {
+                    [void]$orConds.Add("($escapedCol = '' OR $escapedCol IS NULL)")
+                } else {
+                    [void]$quotedVals.Add("'" + ($sv -replace "'", "''") + "'")
+                }
+            }
+        }
+        if ($quotedVals.Count -gt 0) {
+            [void]$orConds.Add("$escapedCol IN (" + ($quotedVals -join ', ') + ')')
+        }
+        if ($orConds.Count -gt 0) {
+            [void]$parts.Add('(' + ($orConds -join ' OR ') + ')')
+        }
+    }
+
+    try {
+        $script:CurrentTable.DefaultView.RowFilter = ($parts -join ' AND ')
+    } catch {
+        Write-AppLog "Filterfehler: $($_.Exception.Message)" 'warn'
+        $script:CurrentTable.DefaultView.RowFilter = ''
+    }
+
+    foreach ($kv in $script:FilterButtons.GetEnumerator()) {
+        $isActive = $script:ActiveColumnFilters.ContainsKey($kv.Key)
+        if ($isActive) {
+            $kv.Value.Background = $bc.ConvertFromString('#DBEAFE')
+            $kv.Value.Foreground = $bc.ConvertFromString('#1D4ED8')
+            $kv.Value.BorderBrush = $bc.ConvertFromString('#93C5FD')
+            $kv.Value.Content = '▼'
+        } else {
+            $kv.Value.Background = [System.Windows.Media.Brushes]::Transparent
+            $kv.Value.Foreground = $bc.ConvertFromString('#64748B')
+            $kv.Value.BorderBrush = [System.Windows.Media.Brushes]::Transparent
+            $kv.Value.Content = '▾'
+        }
+    }
+
+    $cnt = $script:ActiveColumnFilters.Count
+    if ($cnt -gt 0) {
+        $btnClearFilters.Content = "Filter löschen ($cnt)"
+        $btnClearFilters.Visibility = 'Visible'
+    } else {
+        $btnClearFilters.Visibility = 'Collapsed'
+    }
+    Update-SelectionCounter
+}
+
+function Show-ColumnFilterPopup {
+    param(
+        [string]$ColumnField,
+        [string]$ColumnHeader,
+        [System.Windows.Controls.Button]$AnchorButton
+    )
+    if ($null -eq $script:CurrentTable -or -not $script:CurrentTable.Columns.Contains($ColumnField)) { return }
+    if ($null -ne $script:ActiveFilterPopup) {
+        try { $script:ActiveFilterPopup.IsOpen = $false } catch {}
+    }
+
+    # Alle eindeutigen Werte dieser Spalte inkl. Häufigkeit sammeln
+    $counts = @{}
+    foreach ($dr in $script:CurrentTable.Rows) {
+        $rawVal = if ($dr.IsNull($ColumnField)) { '' } else { [string]$dr[$ColumnField] }
+        if (-not $counts.ContainsKey($rawVal)) { $counts[$rawVal] = 0 }
+        $counts[$rawVal]++
+    }
+    $uniqueVals = @($counts.Keys | Sort-Object)
+
+    $existingFilter = if ($script:ActiveColumnFilters.ContainsKey($ColumnField)) { $script:ActiveColumnFilters[$ColumnField] } else { $null }
+    $bc = New-Object System.Windows.Media.BrushConverter
+
+    $popup = New-Object System.Windows.Controls.Primitives.Popup
+    $popup.PlacementTarget = $AnchorButton
+    $popup.Placement = [System.Windows.Controls.Primitives.PlacementMode]::Bottom
+    $popup.StaysOpen = $false
+    $popup.AllowsTransparency = $true
+
+    $outer = New-Object System.Windows.Controls.Border
+    $outer.Background = $bc.ConvertFromString('#FFFFFF')
+    $outer.BorderBrush = $bc.ConvertFromString('#94A3B8')
+    $outer.BorderThickness = New-Object System.Windows.Thickness(1)
+    $outer.CornerRadius = New-Object System.Windows.CornerRadius(6)
+    $outer.Padding = New-Object System.Windows.Thickness(10)
+    $outer.Width = 265
+    $outer.MaxHeight = 360
+
+    $dock = New-Object System.Windows.Controls.DockPanel
+
+    $hdr = New-Object System.Windows.Controls.TextBlock
+    $hdr.Text = "Filter: $ColumnHeader"
+    $hdr.FontWeight = 'SemiBold'
+    $hdr.FontSize = 12
+    $hdr.Foreground = $bc.ConvertFromString('#0F172A')
+    $hdr.Margin = New-Object System.Windows.Thickness(0, 0, 0, 6)
+    [System.Windows.Controls.DockPanel]::SetDock($hdr, 'Top')
+    [void]$dock.Children.Add($hdr)
+
+    $searchBox = New-Object System.Windows.Controls.TextBox
+    $searchBox.Height = 25
+    $searchBox.VerticalContentAlignment = 'Center'
+    $searchBox.Padding = New-Object System.Windows.Thickness(5, 0, 5, 0)
+    $searchBox.Margin = New-Object System.Windows.Thickness(0, 0, 0, 6)
+    $searchBox.ToolTip = 'Werte durchsuchen…'
+    [System.Windows.Controls.DockPanel]::SetDock($searchBox, 'Top')
+    [void]$dock.Children.Add($searchBox)
+
+    $quickBar = New-Object System.Windows.Controls.StackPanel
+    $quickBar.Orientation = 'Horizontal'
+    $quickBar.Margin = New-Object System.Windows.Thickness(0, 0, 0, 6)
+    $btnAll = New-Object System.Windows.Controls.Button
+    $btnAll.Content = 'Alle'
+    $btnAll.Style = $window.FindResource('HeaderBtn')
+    $btnAll.Padding = New-Object System.Windows.Thickness(8, 2, 8, 2)
+    $btnAll.MinHeight = 22
+    $btnNone = New-Object System.Windows.Controls.Button
+    $btnNone.Content = 'Keine'
+    $btnNone.Style = $window.FindResource('HeaderBtn')
+    $btnNone.Padding = New-Object System.Windows.Thickness(8, 2, 8, 2)
+    $btnNone.MinHeight = 22
+    [void]$quickBar.Children.Add($btnAll)
+    [void]$quickBar.Children.Add($btnNone)
+    [System.Windows.Controls.DockPanel]::SetDock($quickBar, 'Top')
+    [void]$dock.Children.Add($quickBar)
+
+    $actionBar = New-Object System.Windows.Controls.StackPanel
+    $actionBar.Orientation = 'Horizontal'
+    $actionBar.HorizontalAlignment = 'Right'
+    $actionBar.Margin = New-Object System.Windows.Thickness(0, 8, 0, 0)
+    $btnResetCol = New-Object System.Windows.Controls.Button
+    $btnResetCol.Content = 'Zurücksetzen'
+    $btnResetCol.Style = $window.FindResource('HeaderBtn')
+    $btnApply = New-Object System.Windows.Controls.Button
+    $btnApply.Content = 'Anwenden'
+    $btnApply.Style = $window.FindResource('HeaderBtn')
+    $btnApply.Background = $bc.ConvertFromString('#2563EB')
+    $btnApply.Foreground = $bc.ConvertFromString('#FFFFFF')
+    $btnApply.BorderBrush = $bc.ConvertFromString('#1D4ED8')
+    [void]$actionBar.Children.Add($btnResetCol)
+    [void]$actionBar.Children.Add($btnApply)
+    [System.Windows.Controls.DockPanel]::SetDock($actionBar, 'Bottom')
+    [void]$dock.Children.Add($actionBar)
+
+    $scroll = New-Object System.Windows.Controls.ScrollViewer
+    $scroll.VerticalScrollBarVisibility = 'Auto'
+    $scroll.MaxHeight = 210
+    $listPanel = New-Object System.Windows.Controls.StackPanel
+    $checkBoxes = New-Object 'System.Collections.Generic.List[object]'
+
+    foreach ($val in $uniqueVals) {
+        $chk = New-Object System.Windows.Controls.CheckBox
+        $disp = if ($val -eq '') { '(Leer)' } else { $val }
+        $chk.Content = "$disp ($($counts[$val]))"
+        $chk.Tag = $val
+        $chk.Margin = New-Object System.Windows.Thickness(2, 2, 2, 2)
+        $chk.FontSize = 12
+        $chk.IsChecked = if ($null -eq $existingFilter) { $true } else { $existingFilter.Contains($val) }
+        [void]$listPanel.Children.Add($chk)
+        [void]$checkBoxes.Add($chk)
+    }
+    $scroll.Content = $listPanel
+    [void]$dock.Children.Add($scroll)
+
+    $searchBox.add_TextChanged({
+        $q = $searchBox.Text.Trim()
+        foreach ($cb in $checkBoxes) {
+            if ([string]::IsNullOrEmpty($q) -or ([string]$cb.Content).IndexOf($q, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                $cb.Visibility = 'Visible'
+            } else {
+                $cb.Visibility = 'Collapsed'
+            }
+        }
+    }.GetNewClosure())
+
+    $btnAll.add_Click({
+        foreach ($cb in $checkBoxes) { if ($cb.Visibility -eq 'Visible') { $cb.IsChecked = $true } }
+    }.GetNewClosure())
+
+    $btnNone.add_Click({
+        foreach ($cb in $checkBoxes) { if ($cb.Visibility -eq 'Visible') { $cb.IsChecked = $false } }
+    }.GetNewClosure())
+
+    $btnResetCol.add_Click({
+        $script:ActiveColumnFilters.Remove($ColumnField)
+        Apply-TableFilters
+        $popup.IsOpen = $false
+    }.GetNewClosure())
+
+    $btnApply.add_Click({
+        $selSet = New-Object 'System.Collections.Generic.HashSet[string]'
+        $allChecked = $true
+        foreach ($cb in $checkBoxes) {
+            if ($cb.IsChecked -eq $true) { [void]$selSet.Add([string]$cb.Tag) } else { $allChecked = $false }
+        }
+        if ($allChecked) {
+            $script:ActiveColumnFilters.Remove($ColumnField)
+        } else {
+            $script:ActiveColumnFilters[$ColumnField] = $selSet
+        }
+        Apply-TableFilters
+        $popup.IsOpen = $false
+    }.GetNewClosure())
+
+    $outer.Child = $dock
+    $popup.Child = $outer
+    $script:ActiveFilterPopup = $popup
+    $popup.IsOpen = $true
+}
+
 function Render-Table {
     param($EventObj)
     $script:LastTableEvent = $EventObj
+    $script:ActiveColumnFilters.Clear()
+    $script:FilterButtons.Clear()
+    $btnClearFilters.Visibility = 'Collapsed'
     $mainGrid.Columns.Clear()
     $mainGrid.ItemsSource = $null
 
     $selectable = ($EventObj.PSObject.Properties['selectable'] -and $EventObj.selectable -eq $true)
+    $filterable = ($EventObj.PSObject.Properties['filterable'] -and $EventObj.filterable -eq $true)
     $keyField = if ($EventObj.PSObject.Properties['keyField']) { [string]$EventObj.keyField } else { '' }
     $columns = @($EventObj.columns)
     $rows = @($EventObj.rows)
@@ -1203,10 +1451,44 @@ function Render-Table {
 
     foreach ($c in $columns) {
         $txtCol = New-Object System.Windows.Controls.DataGridTextColumn
-        $txtCol.Header = [string]$c.header
+        $colField = [string]$c.field
+        $colHeaderText = [string]$c.header
+        if ($filterable) {
+            $hdrPanel = New-Object System.Windows.Controls.StackPanel
+            $hdrPanel.Orientation = 'Horizontal'
+            $hdrPanel.VerticalAlignment = 'Center'
+            $hdrTxt = New-Object System.Windows.Controls.TextBlock
+            $hdrTxt.Text = $colHeaderText
+            $hdrTxt.VerticalAlignment = 'Center'
+            [void]$hdrPanel.Children.Add($hdrTxt)
+
+            $fBtn = New-Object System.Windows.Controls.Button
+            $fBtn.Content = '▾'
+            $fBtn.FontSize = 11
+            $fBtn.Width = 18
+            $fBtn.Height = 18
+            $fBtn.Padding = New-Object System.Windows.Thickness(0)
+            $fBtn.Margin = New-Object System.Windows.Thickness(4, 0, 0, 0)
+            $fBtn.Background = [System.Windows.Media.Brushes]::Transparent
+            $fBtn.BorderBrush = [System.Windows.Media.Brushes]::Transparent
+            $fBtn.Foreground = (New-Object System.Windows.Media.BrushConverter).ConvertFromString('#64748B')
+            $fBtn.Cursor = [System.Windows.Input.Cursors]::Hand
+            $fBtn.ToolTip = "Spalte '$colHeaderText' filtern"
+            $fBtn.Tag = [pscustomobject]@{ Field = $colField; Header = $colHeaderText }
+            $fBtn.add_Click({
+                param($s, $e)
+                $e.Handled = $true
+                Show-ColumnFilterPopup -ColumnField $s.Tag.Field -ColumnHeader $s.Tag.Header -AnchorButton $s
+            })
+            $script:FilterButtons[$colField] = $fBtn
+            [void]$hdrPanel.Children.Add($fBtn)
+            $txtCol.Header = $hdrPanel
+        } else {
+            $txtCol.Header = $colHeaderText
+        }
         $isEditable = ($c.PSObject.Properties['editable'] -and $c.editable -eq $true)
         $txtCol.IsReadOnly = (-not $isEditable)
-        $colBinding = New-Object System.Windows.Data.Binding([string]$c.field)
+        $colBinding = New-Object System.Windows.Data.Binding($colField)
         if ($isEditable) {
             $colBinding.UpdateSourceTrigger = [System.Windows.Data.UpdateSourceTrigger]::PropertyChanged
         }
@@ -1303,9 +1585,10 @@ function Get-AllTableItems {
 function Get-SelectedTableItems {
     $selected = New-Object 'System.Collections.Generic.List[object]'
     if (-not $script:CurrentTableSelectable -or $null -eq $script:CurrentTable) { return @() }
-    foreach ($dr in $script:CurrentTable.Rows) {
-        if ($dr['_checked'] -eq $true) {
-            $selected.Add((Get-TableRowObject -DataRow $dr))
+    # Nur aktuell sichtbare (nicht weggefilterte) Zeilen übergeben!
+    foreach ($drv in $script:CurrentTable.DefaultView) {
+        if ($drv['_checked'] -eq $true) {
+            $selected.Add((Get-TableRowObject -DataRow $drv.Row))
         }
     }
     return $selected.ToArray()
@@ -2820,16 +3103,21 @@ $btnSettings.add_Click({
 
 $btnSelectAll.add_Click({
     if ($null -ne $script:CurrentTable -and $script:CurrentTableSelectable) {
-        foreach ($r in $script:CurrentTable.Rows) { $r['_checked'] = $true }
+        foreach ($drv in $script:CurrentTable.DefaultView) { $drv['_checked'] = $true }
         Update-SelectionCounter
     }
 })
 
 $btnSelectNone.add_Click({
     if ($null -ne $script:CurrentTable -and $script:CurrentTableSelectable) {
-        foreach ($r in $script:CurrentTable.Rows) { $r['_checked'] = $false }
+        foreach ($drv in $script:CurrentTable.DefaultView) { $drv['_checked'] = $false }
         Update-SelectionCounter
     }
+})
+
+$btnClearFilters.add_Click({
+    $script:ActiveColumnFilters.Clear()
+    Apply-TableFilters
 })
 
 $btnCancel.add_Click({

@@ -128,7 +128,7 @@ Das Modul gibt Events zeilenweise als kompaktes JSON (`ConvertTo-Json -Compress`
 | Event `type` | Felder | Wirkung in der GUI |
 | :--- | :--- | :--- |
 | `stats` | `items`: `[{"label","value","sub","tone"}]` (`tone`: `normal`\|`ok`\|`warn`\|`danger`) | Zeigt kompakte Statistik-Kacheln über der Tabelle an |
-| `table` | `selectable` (bool), `keyField` (string), `columns`: `[{"field","header","width","editable","sortField","type"}]`, `rows`: `[...]` (optional `_checked`: bool, `_rowTone`: `junction`\|`ok`\|`warn`, `_details`: `{"title","items":[{"label","value","tone","explain"}],"actions":[{"label","type"|"action","style"}]}`) | Füllt die zentrale Tabelle inkl. Checkboxen, editierbaren Zellen, numerischer Sortierung und interaktiver Detail-Diagnosekarte rechts |
+| `table` | `selectable` (bool), `filterable` (bool), `keyField` (string), `columns`: `[{"field","header","width","editable","sortField","type"}]`, `rows`: `[...]` (optional `_checked`: bool, `_rowTone`: `junction`\|`ok`\|`warn`, `_details`: `{"title","items":[{"label","value","tone","explain"}],"actions":[{"label","type"|"action","style"}]}`) | Füllt die zentrale Tabelle inkl. Checkboxen, Excel-Spaltenfiltern (`filterable: true`), editierbaren Zellen, numerischer Sortierung und Detail-Diagnosekarte rechts |
 | `progress` | `percent` (0..100 oder -1 für unbestimmt), `text` (string) | Aktualisiert Fortschrittsbalken und Statuszeile |
 | `log` | `level` (`info`\|`ok`\|`warn`\|`error`), `text` (string) | Schreibt eine Zeile ins Log-Fenster |
 | `message` | `level` (`info`\|`warn`\|`error`), `title`, `text` | Zeigt eine Dialogmeldung |

@@ -15,7 +15,7 @@ Du arbeitest **isoliert** am ctools-Modul `<MODUL_ID>` (<Kurzbeschreibung>).
 - **Input (`ContextFile` UTF-8 JSON):** `action`, `workingDir`, `toolDir`, `params`, `settings` (dauerhafte Werte aus dem `⚙`-Dialog, falls `settings` in `tool.json` definiert), `selectedItems` (`[{key, checked, row}]`), `allItems`.
 - **Output (`stdout`, UTF-8 JSON-Lines via `ConvertTo-Json -Depth 10 -Compress`):**
   - `{"type":"stats","items":[{"label","value","sub","tone":"normal|ok|warn|danger"}]}`
-  - `{"type":"table","selectable":true,"keyField":"Path","columns":[{"field","header","width","editable","sortField","type"}],"rows":[{"...","_checked":true,"_rowTone":"junction|ok|warn","_details":{"title","items":[{"label","value","tone","explain"}],"actions":[{"label","type":"openFile"|"action":"...","style":"primary|accent","confirm":"..."}]}}]}`
+  - `{"type":"table","selectable":true,"filterable":true,"keyField":"Path","columns":[{"field","header","width","editable","sortField","type"}],"rows":[{"...","_checked":true,"_rowTone":"junction|ok|warn","_details":{"title","items":[{"label","value","tone","explain"}],"actions":[{"label","type":"openFile"|"action":"...","style":"primary|accent","confirm":"..."}]}}]}`
   - `{"type":"progress","percent":0..100|"(-1)","text":"..."}`
   - `{"type":"log","level":"info|ok|warn|error","text":"..."}`
   - `{"type":"message","level":"info|warn|error","title":"...","text":"..."}`
