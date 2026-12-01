@@ -509,6 +509,7 @@ function Build-AnalyzedRow {
     # --- Einzeldatei-Tools & Exportfunktionen im rechten Detailfenster ---
     $actions = New-Object 'System.Collections.Generic.List[object]'
     $actions.Add(@{ label = 'In GIMP öffnen'; type = 'openFile' })
+    $actions.Add(@{ label = 'Skalieren & Druckmaß…'; action = 'ScaleXcfDialog'; style = 'accent' })
 
     if ($Info.IsGz -and -not $Info.LayersInspected) {
         $actions.Add(@{
@@ -736,6 +737,7 @@ function Invoke-ScanXcf {
     Send-Event @{
         type       = 'table'
         selectable = $true
+        filterable = $true
         keyField   = 'Path'
         columns    = @(
             @{ field = 'Name';       header = 'XCF-Datei';   width = 230 }
@@ -1236,6 +1238,48 @@ try {
             if ($paths.Count -eq 0) { throw 'Keine Datei ausgewählt.' }
             Start-Process -FilePath 'explorer.exe' -ArgumentList "/select,`"$($paths[0])`""
             Send-Log "Explorer geöffnet: $(Split-Path -Parent $paths[0])" 'info'
+        }
+
+        'ScaleXcfDialog' {
+            [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
+            if ($paths.Count -eq 0) { throw 'Keine XCF-Datei ausgewählt.' }
+            $srcPath = $paths[0]
+            Ensure-XcfReaderLoaded
+            $info = [CToolsXcf.XcfReader]::Inspect($srcPath)
+            if (-not $info.IsValid) { throw "Datei konnte nicht gelesen werden: $($info.Error)" }
+
+            $dlgScript = Join-Path $ScriptDir 'scale_dialog.ps1'
+            if (-not (Test-Path -LiteralPath $dlgScript)) { throw "Dialog-Skript fehlt: $dlgScript" }
+            . $dlgScript
+
+            $choice = Show-ScaleXcfDialog -FilePath $srcPath -OrigWidth $info.Width -OrigHeight $info.Height -OrigDpi $info.DpiX -PrecisionText $info.PrecisionText
+            if ($null -eq $choice) {
+                Send-Log "Skalierung abgebrochen." 'info'
+                break
+            }
+
+            Send-Progress -1 "Skaliere $(Split-Path $srcPath -Leaf) per GIMP 3 Console…"
+            $res = Invoke-GimpEngine -JobPayload @{
+                mode          = 'scale_xcf'
+                file          = $srcPath
+                target_width  = [int]$choice.TargetWidth
+                target_height = [int]$choice.TargetHeight
+                target_dpi    = [double]$choice.TargetDpi
+                interpolation = [string]$choice.Interpolation
+                save_as_copy  = [bool]$choice.SaveAsCopy
+                copy_suffix   = [string]$choice.CopySuffix
+                keep_backup   = $keepBackup
+            }
+
+            Invoke-ScanXcf -WorkingDir $workingDir -IncludeSubfolders $includeSub
+            $outName = Split-Path ([string]$res.output_path) -Leaf
+            $outSize = Format-Bytes ((Get-Item -LiteralPath ([string]$res.output_path)).Length)
+            Send-Event @{
+                type  = 'message'
+                level = 'info'
+                title = 'GIMP Werkstatt – Skalierung'
+                text  = "Skalierung erfolgreich abgeschlossen!`nDatei: $outName ($outSize)`nMaße: $($res.orig_w)×$($res.orig_h) → $($res.target_w)×$($res.target_h) px @ $([Math]::Round($choice.TargetDpi, 0)) dpi`nAlgorithmus: $($choice.Interpolation)"
+            }
         }
 
         'CompressBatch' {

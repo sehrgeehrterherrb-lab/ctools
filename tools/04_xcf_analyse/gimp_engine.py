@@ -644,6 +644,96 @@ def run_export_profile(job):
     }
 
 
+INTERP_MAP = {
+    'nohalo': Gimp.InterpolationType.NOHALO,
+    'lohalo': Gimp.InterpolationType.LOHALO,
+    'cubic':  Gimp.InterpolationType.CUBIC,
+    'linear': Gimp.InterpolationType.LINEAR,
+    'none':   Gimp.InterpolationType.NONE,
+}
+
+
+def run_scale_xcf(job):
+    src_path = str(job.get('file', '') or '')
+    if not src_path or not os.path.isfile(src_path):
+        raise RuntimeError(f"Datei nicht gefunden: {src_path}")
+
+    target_w = int(job.get('target_width', 0) or 0)
+    target_h = int(job.get('target_height', 0) or 0)
+    target_dpi = float(job.get('target_dpi', 300.0) or 300.0)
+    interp_key = str(job.get('interpolation', 'nohalo') or 'nohalo').lower()
+    save_as_copy = bool(job.get('save_as_copy', True))
+    copy_suffix = str(job.get('copy_suffix', '_skaliert') or '_skaliert')
+    keep_backup = bool(job.get('keep_backup', True))
+
+    if target_w <= 0 or target_h <= 0:
+        raise RuntimeError("Ungültige Zielmaße für Skalierung.")
+
+    fname = os.path.basename(src_path)
+    emit_progress(15, f"Öffne {fname} in GIMP 3…")
+
+    img = None
+    tmp_path = None
+    try:
+        img = Gimp.file_load(Gimp.RunMode.NONINTERACTIVE, Gio.File.new_for_path(src_path))
+        orig_w, orig_h = img.get_width(), img.get_height()
+
+        interp_enum = INTERP_MAP.get(interp_key, Gimp.InterpolationType.NOHALO)
+        Gimp.context_set_interpolation(interp_enum)
+
+        emit_progress(45, f"Skaliere {orig_w}×{orig_h} → {target_w}×{target_h} px ({interp_key})…")
+        if orig_w != target_w or orig_h != target_h:
+            img.scale(target_w, target_h)
+        if target_dpi > 0:
+            img.set_resolution(target_dpi, target_dpi)
+
+        ext_suffix = '.xcf.gz' if src_path.lower().endswith('.xcf.gz') else '.xcf'
+        emit_progress(75, f"Speichere skalierte XCF…")
+
+        if save_as_copy:
+            stem = get_xcf_stem(src_path)
+            out_path = unique_output_path(os.path.join(os.path.dirname(src_path), f"{stem}{copy_suffix}{ext_suffix}"), allow_overwrite=False)
+            ok_save = Gimp.file_save(Gimp.RunMode.NONINTERACTIVE, img, Gio.File.new_for_path(out_path), None)
+            img.delete()
+            img = None
+            if not ok_save or not verify_xcf_file(out_path):
+                raise RuntimeError("GIMP-Speicherung der skalierten Kopie ergab keine gültige XCF-Datei.")
+            emit_log(f"Skaliert (Kopie): {os.path.basename(out_path)} ({orig_w}×{orig_h} → {target_w}×{target_h} px @ {int(round(target_dpi))} dpi, {interp_key})", 'ok')
+            return {'output_path': out_path, 'orig_w': orig_w, 'orig_h': orig_h, 'target_w': target_w, 'target_h': target_h}
+        else:
+            tmp_path = os.path.join(os.path.dirname(src_path), f".ctools_tmp_scale_{os.getpid()}{ext_suffix}")
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+            ok_save = Gimp.file_save(Gimp.RunMode.NONINTERACTIVE, img, Gio.File.new_for_path(tmp_path), None)
+            img.delete()
+            img = None
+            if not ok_save or not verify_xcf_file(tmp_path):
+                raise RuntimeError("GIMP-Speicherung ergab keine gültige XCF-Datei – Original bleibt unberührt.")
+            if keep_backup:
+                bak_path = unique_backup_path(src_path)
+                move_with_retry(src_path, bak_path, use_replace=False)
+                move_with_retry(tmp_path, src_path, use_replace=False)
+                tmp_path = None
+            else:
+                move_with_retry(tmp_path, src_path, use_replace=True)
+                tmp_path = None
+            emit_log(f"Skaliert (Original ersetzt): {fname} ({orig_w}×{orig_h} → {target_w}×{target_h} px @ {int(round(target_dpi))} dpi, {interp_key})", 'ok')
+            return {'output_path': src_path, 'orig_w': orig_w, 'orig_h': orig_h, 'target_w': target_w, 'target_h': target_h}
+    except Exception:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+        raise
+    finally:
+        if img is not None:
+            try:
+                img.delete()
+            except Exception:
+                pass
+
+
 def main():
     job_path = os.environ.get('CTOOLS_GIMP_JOB', '')
     if not job_path or not os.path.isfile(job_path):
@@ -660,6 +750,8 @@ def main():
             res = run_modify_xcf(job)
         elif mode == 'export_profile':
             res = run_export_profile(job)
+        elif mode == 'scale_xcf':
+            res = run_scale_xcf(job)
         else:
             raise RuntimeError(f"Unbekannter GIMP-Engine-Modus: {mode}")
         res['success'] = True

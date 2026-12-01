@@ -22,7 +22,8 @@ Du arbeitest **isoliert** am ctools-Modul `04_xcf_analyse` (XCF-Schnellinspektor
 - `tool.json` – Deklarative Ribbon-Definition (Suche, Batch-Pflege via GIMP Console, Multi-Export-Profile).
 - `run.ps1` – PowerShell-5.1-Einstiegspunkt, Bewertungs-/Diagnoselogik (`_details`), Einzeldatei-Aktionen & `.xcf` ↔ `.xcf.gz` (SHA-256).
 - `xcf_reader.cs` – Schneller, typsicherer C#-Binärparser (`CToolsXcf.XcfReader`) inkl. Parallel-Batch-Scan, ICC-Profilnamen, DPI, Ebenen-Übergrößen und Tile-Alpha-Prüfung für komplett leere Ebenen.
-- `gimp_engine.py` – Modulare GIMP-3-Headless-Engine (Python-Fu) für Ebenen-Zuschnitt auf Bildgröße, Löschen leerer Ebenen/Gruppen, Farbtiefe + ICC-Profil, DPI-Änderung und Multi-Export.
+- `gimp_engine.py` – Modulare GIMP-3-Headless-Engine (Python-Fu) für Ebenen-Zuschnitt auf Bildgröße, Löschen leerer Ebenen/Gruppen, Farbtiefe + ICC-Profil, DPI-Änderung, Skalierung (`NoHalo`/`LoHalo`/…) und Multi-Export.
+- `scale_dialog.ps1` – Interaktives WPF-Dialogfenster (aus dem rechten Detailfenster via `Skalieren & Druckmaß…`) mit cm/mm/px-Rechner, Druck-Presets, Seitenverhältnis-Sperre, Algorithmus-Wahl und Live-Qualitäts-Ampel.
 - `export_profiles.json` – Erweiterbare Export-Profile (einmal XCF öffnen → mehrere Formate/Auflösungen/Farbprofile wie ★ print24 CMYK-TIFF, PDF, JPG, PNG, WebP in einem Rutsch exportieren).
 
 ## Eigenständig testen (ohne GUI)
