@@ -653,5 +653,56 @@ namespace CToolsXcf {
             });
             return results;
         }
+
+        // Returns: 0 = patched in-place, 1 = already at target DPI, -1 = fallback to GIMP needed (.xcf.gz or missing PROP_RESOLUTION)
+        public static int PatchDpiInPlace(string filePath, float dpiX, float dpiY) {
+            if (string.IsNullOrEmpty(filePath) || filePath.EndsWith(".xcf.gz", StringComparison.OrdinalIgnoreCase)) {
+                return -1;
+            }
+            byte[] hdr = new byte[30];
+            byte[] propHdr = new byte[8];
+            using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None, 4096)) {
+                if (ReadExact(fs, hdr, 0, 26) < 26) return -1;
+                string magic = Encoding.ASCII.GetString(hdr, 0, 13);
+                if (!magic.StartsWith("gimp xcf")) return -1;
+                int version = 0;
+                if (magic.Length >= 13 && magic[9] == 'v') {
+                    int.TryParse(magic.Substring(10, 3), out version);
+                }
+                if (version >= 4) {
+                    if (ReadExact(fs, hdr, 26, 4) < 4) return -1;
+                }
+
+                while (true) {
+                    if (ReadExact(fs, propHdr, 0, 8) < 8) return -1;
+                    uint pType = ReadU32(propHdr, 0);
+                    uint pLen = ReadU32(propHdr, 4);
+                    if (pType == 0) return -1; // PROP_END reached without PROP_RESOLUTION
+                    long payloadPos = fs.Position;
+                    if (payloadPos + pLen > fs.Length) return -1;
+
+                    if (pType == 19 && pLen == 8) {
+                        byte[] cur = new byte[8];
+                        if (ReadExact(fs, cur, 0, 8) < 8) return -1;
+                        float curX = ReadF32(cur, 0);
+                        float curY = ReadF32(cur, 4);
+                        if (Math.Abs(curX - dpiX) < 0.05f && Math.Abs(curY - dpiY) < 0.05f) {
+                            return 1; // Already at target DPI
+                        }
+                        byte[] bx = BitConverter.GetBytes(dpiX);
+                        byte[] by = BitConverter.GetBytes(dpiY);
+                        byte[] outBytes = new byte[8] {
+                            bx[3], bx[2], bx[1], bx[0],
+                            by[3], by[2], by[1], by[0]
+                        };
+                        fs.Seek(payloadPos, SeekOrigin.Begin);
+                        fs.Write(outBytes, 0, 8);
+                        fs.Flush(true);
+                        return 0;
+                    }
+                    fs.Seek(payloadPos + pLen, SeekOrigin.Begin);
+                }
+            }
+        }
     }
 }

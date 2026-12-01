@@ -1088,21 +1088,79 @@ function Invoke-ExportWithProfile {
     }
 }
 
+function Invoke-FastSetDpiBatch {
+    param(
+        [string[]]$Paths,
+        [double]$Dpi,
+        [string]$Title,
+        [string]$WorkingDir,
+        [bool]$IncludeSubfolders
+    )
+    if ($Paths.Count -eq 0) { throw 'Keine XCF-Datei(en) ausgewählt.' }
+    Ensure-XcfReaderLoaded
+
+    $ok = 0; $skip = 0; $err = 0
+    $fallback = New-Object 'System.Collections.Generic.List[string]'
+    $idx = 0
+    foreach ($fp in $Paths) {
+        $idx++
+        $leaf = Split-Path $fp -Leaf
+        $pct = [int][Math]::Round((($idx - 1) * 100.0) / $Paths.Count)
+        Send-Progress $pct "Setze DPI ($idx/$($Paths.Count)): $leaf"
+        try {
+            $rc = [CToolsXcf.XcfReader]::PatchDpiInPlace($fp, [float]$Dpi, [float]$Dpi)
+            if ($rc -eq 0) {
+                $ok++
+                Send-Log "[$idx/$($Paths.Count)] DPI → $([Math]::Round($Dpi, 0)) (Header-Patch): $leaf" 'ok'
+            } elseif ($rc -eq 1) {
+                $skip++
+                Send-Log "[$idx/$($Paths.Count)] Übersprungen (bereits $([Math]::Round($Dpi, 0)) dpi): $leaf" 'info'
+            } else {
+                [void]$fallback.Add($fp)
+            }
+        } catch {
+            $err++
+            Send-Log "[$idx/$($Paths.Count)] Fehler bei DPI-Patch ($leaf): $($_.Exception.Message)" 'warn'
+        }
+    }
+
+    if ($fallback.Count -gt 0) {
+        Send-Log "Starte GIMP-Fallback für $($fallback.Count) Datei(en) (.xcf.gz oder ohne DPI-Tag)…" 'info'
+        $res = Invoke-GimpEngine -JobPayload @{
+            mode        = 'modify_xcf'
+            files       = $fallback.ToArray()
+            dpi         = $Dpi
+            keep_backup = $false
+        }
+        $ok   += [int]$res.ok_count
+        $skip += [int]$res.skip_count
+        $err  += [int]$res.err_count
+    }
+
+    Invoke-ScanXcf -WorkingDir $WorkingDir -IncludeSubfolders $IncludeSubfolders
+    Send-Event @{
+        type  = 'message'
+        level = $(if ($err -gt 0) { 'warn' } else { 'info' })
+        title = $Title
+        text  = "Druckauflösung auf $([Math]::Round($Dpi, 0)) dpi gesetzt.`nGeändert: $ok`nBereits passend: $skip`nFehler: $err"
+    }
+}
+
 try {
     $ctx = [System.IO.File]::ReadAllText($ContextFile, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
     $action = [string]$ctx.action
     $workingDir = [string]$ctx.workingDir
 
     $p = $ctx.params
-    $includeSub = ($p -and $p.PSObject.Properties['includeSubfolders'] -and $p.includeSubfolders -eq $true)
-    $deleteOrig = ($p -and $p.PSObject.Properties['deleteOriginal'] -and $p.deleteOriginal -eq $true)
-    $keepBackup = (-not $deleteOrig)
-    $targetPrec = if ($p -and $p.PSObject.Properties['targetPrecision'] -and $p.targetPrecision) { [string]$p.targetPrecision } else { 'u16_non_linear' }
-    $targetProf = if ($p -and $p.PSObject.Properties['targetProfile'] -and $p.targetProfile) { [string]$p.targetProfile } else { 'keep' }
-    $targetDpi  = if ($p -and $p.PSObject.Properties['targetDpi'] -and $p.targetDpi) { [double]$p.targetDpi } else { 300.0 }
-    $exportProf = if ($p -and $p.PSObject.Properties['exportProfile'] -and $p.exportProfile) { [string]$p.exportProfile } else { 'print24_cmyk_pdf' }
-    $exportDir  = if ($p -and $p.PSObject.Properties['exportDir'] -and $p.exportDir) { [string]$p.exportDir } else { '' }
-    $openExpDir = if ($p -and $p.PSObject.Properties['openExportFolder']) { ($p.openExportFolder -eq $true) } else { $true }
+    $includeSub      = ($p -and $p.PSObject.Properties['includeSubfolders'] -and $p.includeSubfolders -eq $true)
+    $backupPrecision = ($p -and $p.PSObject.Properties['backupPrecision'] -and $p.backupPrecision -eq $true)
+    $backupCrop      = ($p -and $p.PSObject.Properties['backupCrop'] -and $p.backupCrop -eq $true)
+    $targetPrec      = if ($p -and $p.PSObject.Properties['targetPrecision'] -and $p.targetPrecision) { [string]$p.targetPrecision } else { 'u16_non_linear' }
+    $targetProf      = if ($p -and $p.PSObject.Properties['targetProfile'] -and $p.targetProfile) { [string]$p.targetProfile } else { 'keep' }
+    $targetDpi       = if ($p -and $p.PSObject.Properties['targetDpi'] -and $p.targetDpi) { [double]$p.targetDpi } else { 300.0 }
+    $exportProf      = if ($p -and $p.PSObject.Properties['exportProfile'] -and $p.exportProfile) { [string]$p.exportProfile } else { 'print24_cmyk_pdf' }
+    $exportDir       = if ($p -and $p.PSObject.Properties['exportDir'] -and $p.exportDir) { [string]$p.exportDir } else { '' }
+    $openExpDir      = if ($p -and $p.PSObject.Properties['openExportFolder']) { ($p.openExportFolder -eq $true) } else { $true }
 
     switch ($action) {
         'ScanXcf' {
@@ -1153,7 +1211,7 @@ try {
                 -Options @{
                     precision     = $targetPrec
                     color_profile = $targetProf
-                    keep_backup   = $keepBackup
+                    keep_backup   = $backupPrecision
                 }
         }
 
@@ -1164,7 +1222,7 @@ try {
                 -Options @{
                     precision     = 'u16_non_linear'
                     color_profile = 'keep'
-                    keep_backup   = $keepBackup
+                    keep_backup   = $backupPrecision
                 }
         }
 
@@ -1174,7 +1232,7 @@ try {
                 -Title 'Ebenen auf Bildgröße zuschneiden' `
                 -Options @{
                     crop_oversized = $true
-                    keep_backup    = $keepBackup
+                    keep_backup    = $backupCrop
                 }
         }
 
@@ -1184,28 +1242,20 @@ try {
                 -Title 'Leere Ebenen löschen' `
                 -Options @{
                     delete_empty = $true
-                    keep_backup  = $keepBackup
+                    keep_backup  = $false
                 }
         }
 
         'SetDpiBatch' {
             [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
-            Invoke-ModifyXcfBatch -Paths $paths -WorkingDir $workingDir -IncludeSubfolders $includeSub `
-                -Title "Druckauflösung ($targetDpi dpi)" `
-                -Options @{
-                    dpi         = $targetDpi
-                    keep_backup = $keepBackup
-                }
+            Invoke-FastSetDpiBatch -Paths $paths -Dpi $targetDpi -Title "Druckauflösung ($([Math]::Round($targetDpi, 0)) dpi)" `
+                -WorkingDir $workingDir -IncludeSubfolders $includeSub
         }
 
         'Set300DpiBatch' {
             [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
-            Invoke-ModifyXcfBatch -Paths $paths -WorkingDir $workingDir -IncludeSubfolders $includeSub `
-                -Title 'Druckauflösung (300 dpi)' `
-                -Options @{
-                    dpi         = 300.0
-                    keep_backup = $keepBackup
-                }
+            Invoke-FastSetDpiBatch -Paths $paths -Dpi 300.0 -Title 'Druckauflösung (300 dpi)' `
+                -WorkingDir $workingDir -IncludeSubfolders $includeSub
         }
 
         'ExportBatch' {
@@ -1268,7 +1318,7 @@ try {
                 interpolation = [string]$choice.Interpolation
                 save_as_copy  = [bool]$choice.SaveAsCopy
                 copy_suffix   = [string]$choice.CopySuffix
-                keep_backup   = $keepBackup
+                keep_backup   = $true
             }
 
             Invoke-ScanXcf -WorkingDir $workingDir -IncludeSubfolders $includeSub
@@ -1291,7 +1341,7 @@ try {
                 $pct = [int][Math]::Round((($idx - 1) * 100.0) / $paths.Count)
                 Send-Progress $pct "Komprimiere ($idx/$($paths.Count)): $(Split-Path $fp -Leaf)"
                 try {
-                    $res = Convert-XcfToGz -SourcePath $fp -DeleteOriginal $deleteOrig -Prefix "[$idx/$($paths.Count)]"
+                    $res = Convert-XcfToGz -SourcePath $fp -DeleteOriginal $true -Prefix "[$idx/$($paths.Count)]"
                     $savedTotal += $res.SavedBytes
                     $ok++
                 } catch {
@@ -1317,7 +1367,7 @@ try {
                 $pct = [int][Math]::Round((($idx - 1) * 100.0) / $paths.Count)
                 Send-Progress $pct "Entpacke ($idx/$($paths.Count)): $(Split-Path $fp -Leaf)"
                 try {
-                    Convert-GzToXcf -SourcePath $fp -DeleteOriginal $deleteOrig -Prefix "[$idx/$($paths.Count)]"
+                    Convert-GzToXcf -SourcePath $fp -DeleteOriginal $true -Prefix "[$idx/$($paths.Count)]"
                     $ok++
                 } catch {
                     $err++

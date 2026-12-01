@@ -5,7 +5,7 @@
   "script": "run.ps1",
   "ribbon": [
     {
-      "group": "Suche & Sicherheit",
+      "group": "Suche",
       "controls": [
         {
           "type": "checkbox",
@@ -20,12 +20,6 @@
           "action": "ScanXcf",
           "style": "primary",
           "tooltip": "Startet die Schnellanalyse im aktuellen Ordner (kein automatischer Start beim Öffnen)"
-        },
-        {
-          "type": "checkbox",
-          "id": "deleteOriginal",
-          "label": "Original/.bak löschen",
-          "default": false
         }
       ]
     },
@@ -59,6 +53,12 @@
           ]
         },
         {
+          "type": "checkbox",
+          "id": "backupPrecision",
+          "label": "Original sichern",
+          "default": false
+        },
+        {
           "type": "button",
           "id": "btnBatchPrecision",
           "label": "Anwenden",
@@ -88,14 +88,20 @@
           "label": "DPI setzen",
           "action": "SetDpiBatch",
           "requiresSelection": true,
-          "tooltip": "Druckauflösung (DPI) ohne Neuberechnung der Pixel in den ausgewählten XCF-Dateien setzen",
-          "confirm": "Druckauflösung (DPI) in den ausgewählten XCF-Dateien per GIMP Console setzen?"
+          "tooltip": "Setzt die Druckauflösung (DPI) in < 1 ms direkt im XCF-Header (ohne Pixel-Änderung, jederzeit reversibel)",
+          "confirm": "Druckauflösung (DPI) in den ausgewählten XCF-Dateien setzen?"
         }
       ]
     },
     {
       "group": "Ebenen",
       "controls": [
+        {
+          "type": "checkbox",
+          "id": "backupCrop",
+          "label": "Original sichern",
+          "default": false
+        },
         {
           "type": "button",
           "id": "btnBatchCrop",
@@ -125,8 +131,8 @@
           "label": "→ .xcf.gz",
           "action": "CompressBatch",
           "requiresSelection": true,
-          "tooltip": "Ausgewählte .xcf-Dateien 100 % verlustfrei (SHA-256 geprüft) als .xcf.gz komprimieren",
-          "confirm": "Ausgewählte .xcf-Dateien verlustfrei (SHA-256 geprüft) nach .xcf.gz komprimieren?"
+          "tooltip": "Ausgewählte .xcf-Dateien 100 % verlustfrei (SHA-256 geprüft) als .xcf.gz komprimieren und Original nach Prüfung ersetzen",
+          "confirm": "Ausgewählte .xcf-Dateien verlustfrei nach .xcf.gz komprimieren (Original wird nach SHA-256-Prüfung ersetzt)?"
         },
         {
           "type": "button",
@@ -134,7 +140,7 @@
           "label": "→ .xcf",
           "action": "DecompressBatch",
           "requiresSelection": true,
-          "tooltip": "Ausgewählte .xcf.gz-Dateien wieder als normale .xcf entpacken",
+          "tooltip": "Ausgewählte .xcf.gz-Dateien wieder als normale .xcf entpacken (Archiv wird nach Header-Prüfung ersetzt)",
           "confirm": "Ausgewählte .xcf.gz-Dateien wieder nach .xcf entpacken?"
         }
       ]
@@ -171,7 +177,7 @@
           "action": "ExportBatch",
           "style": "accent",
           "requiresSelection": true,
-          "tooltip": "Öffnet jede ausgewählte XCF einmal in GIMP Console und exportiert alle Zielformate in einen Export-Unterordner neben der XCF",
+          "tooltip": "Öffnet jede ausgewählte XCF einmal in GIMP Console und exportiert alle Zielformate direkt neben die XCF",
           "confirm": "Ausgewählte XCF-Dateien mit dem gewählten Export-Profil exportieren?"
         }
       ]
