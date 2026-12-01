@@ -1318,45 +1318,73 @@ function Show-ColumnFilterPopup {
     $scroll.Content = $listPanel
     [void]$dock.Children.Add($scroll)
 
+    $popupState = [pscustomobject]@{
+        ColumnField = $ColumnField
+        CheckBoxes  = $checkBoxes
+        Popup       = $popup
+        SearchBox   = $searchBox
+    }
+
+    $searchBox.Tag = $popupState
     $searchBox.add_TextChanged({
-        $q = $searchBox.Text.Trim()
-        foreach ($cb in $checkBoxes) {
+        param($s, $e)
+        $st = $s.Tag
+        $q = $s.Text.Trim()
+        foreach ($cb in $st.CheckBoxes) {
             if ([string]::IsNullOrEmpty($q) -or ([string]$cb.Content).IndexOf($q, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
                 $cb.Visibility = 'Visible'
             } else {
                 $cb.Visibility = 'Collapsed'
             }
         }
-    }.GetNewClosure())
+    })
 
+    $btnAll.Tag = $popupState
     $btnAll.add_Click({
-        foreach ($cb in $checkBoxes) { if ($cb.Visibility -eq 'Visible') { $cb.IsChecked = $true } }
-    }.GetNewClosure())
+        param($s, $e)
+        foreach ($cb in $s.Tag.CheckBoxes) { if ($cb.Visibility -eq 'Visible') { $cb.IsChecked = $true } }
+    })
 
+    $btnNone.Tag = $popupState
     $btnNone.add_Click({
-        foreach ($cb in $checkBoxes) { if ($cb.Visibility -eq 'Visible') { $cb.IsChecked = $false } }
-    }.GetNewClosure())
+        param($s, $e)
+        foreach ($cb in $s.Tag.CheckBoxes) { if ($cb.Visibility -eq 'Visible') { $cb.IsChecked = $false } }
+    })
 
+    $btnResetCol.Tag = $popupState
     $btnResetCol.add_Click({
-        $script:ActiveColumnFilters.Remove($ColumnField)
-        Apply-TableFilters
-        $popup.IsOpen = $false
-    }.GetNewClosure())
+        param($s, $e)
+        try {
+            $st = $s.Tag
+            $script:ActiveColumnFilters.Remove($st.ColumnField)
+            Apply-TableFilters
+            $st.Popup.IsOpen = $false
+        } catch {
+            Write-AppLog "Filter-Reset fehlgeschlagen: $($_.Exception.Message)" 'error'
+        }
+    })
 
+    $btnApply.Tag = $popupState
     $btnApply.add_Click({
-        $selSet = New-Object 'System.Collections.Generic.HashSet[string]'
-        $allChecked = $true
-        foreach ($cb in $checkBoxes) {
-            if ($cb.IsChecked -eq $true) { [void]$selSet.Add([string]$cb.Tag) } else { $allChecked = $false }
+        param($s, $e)
+        try {
+            $st = $s.Tag
+            $selSet = New-Object 'System.Collections.Generic.HashSet[string]'
+            $allChecked = $true
+            foreach ($cb in $st.CheckBoxes) {
+                if ($cb.IsChecked -eq $true) { [void]$selSet.Add([string]$cb.Tag) } else { $allChecked = $false }
+            }
+            if ($allChecked) {
+                $script:ActiveColumnFilters.Remove($st.ColumnField)
+            } else {
+                $script:ActiveColumnFilters[$st.ColumnField] = $selSet
+            }
+            Apply-TableFilters
+            $st.Popup.IsOpen = $false
+        } catch {
+            Write-AppLog "Filter-Anwenden fehlgeschlagen: $($_.Exception.Message)" 'error'
         }
-        if ($allChecked) {
-            $script:ActiveColumnFilters.Remove($ColumnField)
-        } else {
-            $script:ActiveColumnFilters[$ColumnField] = $selSet
-        }
-        Apply-TableFilters
-        $popup.IsOpen = $false
-    }.GetNewClosure())
+    })
 
     $outer.Child = $dock
     $popup.Child = $outer
