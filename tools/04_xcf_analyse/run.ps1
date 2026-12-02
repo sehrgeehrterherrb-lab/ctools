@@ -19,9 +19,20 @@ $ErrorActionPreference = 'Stop'
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 
+$script:FastJson = $null
+try {
+    Add-Type -AssemblyName System.Web.Extensions -ErrorAction Stop
+    $script:FastJson = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+    $script:FastJson.MaxJsonLength = 67108864
+} catch {}
+
 function Send-Event {
     param([hashtable]$Payload)
-    [Console]::Out.WriteLine(($Payload | ConvertTo-Json -Depth 10 -Compress))
+    if ($null -ne $script:FastJson) {
+        [Console]::Out.WriteLine($script:FastJson.Serialize($Payload))
+    } else {
+        [Console]::Out.WriteLine(($Payload | ConvertTo-Json -Depth 10 -Compress))
+    }
     [Console]::Out.Flush()
 }
 
@@ -107,16 +118,17 @@ function Apply-GzCacheToInfo {
         if ([long]$entry.FileSize -ne [long]$Info.FileSize -or [long]$entry.LastWriteUtcTicks -ne [long]$fi.LastWriteTimeUtc.Ticks) {
             return $false
         }
-        $Info.LayersInspected   = $true
-        $Info.LayerCount        = [int]$entry.LayerCount
-        $Info.GroupCount        = [int]$entry.GroupCount
-        $Info.HiddenLayers      = [int]$entry.HiddenLayers
-        $Info.OversizedLayers   = [int]$entry.OversizedLayers
-        $Info.OutOfBoundsLayers = [int]$entry.OutOfBoundsLayers
-        $Info.MaxLayerW         = [int]$entry.MaxLayerW
-        $Info.MaxLayerH         = [int]$entry.MaxLayerH
-        $Info.EmptyLayers       = [int]$entry.EmptyLayers
-        $Info.TextLayers        = [int]$entry.TextLayers
+        $Info.LayersInspected    = $true
+        $Info.EmptyLayersChecked = $true
+        $Info.LayerCount         = [int]$entry.LayerCount
+        $Info.GroupCount         = [int]$entry.GroupCount
+        $Info.HiddenLayers       = [int]$entry.HiddenLayers
+        $Info.OversizedLayers    = [int]$entry.OversizedLayers
+        $Info.OutOfBoundsLayers  = [int]$entry.OutOfBoundsLayers
+        $Info.MaxLayerW          = [int]$entry.MaxLayerW
+        $Info.MaxLayerH          = [int]$entry.MaxLayerH
+        $Info.EmptyLayers        = [int]$entry.EmptyLayers
+        $Info.TextLayers         = [int]$entry.TextLayers
         $Info.OversizedNames.Clear()
         foreach ($n in @($entry.OversizedNames)) { if ($n) { [void]$Info.OversizedNames.Add([string]$n) } }
         $Info.EmptyNames.Clear()
@@ -125,6 +137,33 @@ function Apply-GzCacheToInfo {
     } catch {
         return $false
     }
+}
+
+function Invoke-FullScanXcfFile {
+    param([string]$XcfPath, [hashtable]$Cache)
+    Ensure-XcfReaderLoaded
+    $fi = Get-Item -LiteralPath $XcfPath
+    $fullInfo = [CToolsXcf.XcfReader]::Inspect($XcfPath, $true)
+    if (-not $fullInfo.IsValid) {
+        throw "Ungültige XCF-Datei: $($fullInfo.Error)"
+    }
+    $Cache[$XcfPath.ToLowerInvariant()] = @{
+        Status            = 'Scan'
+        FileSize          = [long]$fi.Length
+        LastWriteUtcTicks = [long]$fi.LastWriteTimeUtc.Ticks
+        LayerCount        = [int]$fullInfo.LayerCount
+        GroupCount        = [int]$fullInfo.GroupCount
+        HiddenLayers      = [int]$fullInfo.HiddenLayers
+        OversizedLayers   = [int]$fullInfo.OversizedLayers
+        OutOfBoundsLayers = [int]$fullInfo.OutOfBoundsLayers
+        MaxLayerW         = [int]$fullInfo.MaxLayerW
+        MaxLayerH         = [int]$fullInfo.MaxLayerH
+        EmptyLayers       = [int]$fullInfo.EmptyLayers
+        TextLayers        = [int]$fullInfo.TextLayers
+        OversizedNames    = @($fullInfo.OversizedNames)
+        EmptyNames        = @($fullInfo.EmptyNames)
+    }
+    return $fullInfo
 }
 
 function Invoke-DeepInspectGzFile {
@@ -146,12 +185,13 @@ function Invoke-DeepInspectGzFile {
         $gz.Dispose(); $gz = $null
         $inFs.Dispose(); $inFs = $null
 
-        $deepInfo = [CToolsXcf.XcfReader]::Inspect($tmpXcf)
+        $deepInfo = [CToolsXcf.XcfReader]::Inspect($tmpXcf, $true)
         if (-not $deepInfo.IsValid) {
             throw "Ungültige XCF-Daten in .xcf.gz: $($deepInfo.Error)"
         }
 
         $Cache[$GzPath.ToLowerInvariant()] = @{
+            Status            = 'Deepscan'
             FileSize          = [long]$fi.Length
             LastWriteUtcTicks = [long]$fi.LastWriteTimeUtc.Ticks
             LayerCount        = [int]$deepInfo.LayerCount
@@ -315,6 +355,7 @@ function Build-AnalyzedRow {
                 LayersText = '–'
                 LayerNum   = -1
                 CompText   = '–'
+                Status     = 'Meta Daten'
                 Rating     = '❗ Unlesbar'
                 _rowTone   = 'warn'
                 _checked   = $false
@@ -409,11 +450,14 @@ function Build-AnalyzedRow {
             $extraCropHint = if ($Info.OversizedLayers -eq 0 -and $Info.OutOfBoundsLayers -gt 0) {
                 " ($($Info.OutOfBoundsLayers) Ebene(n) ragen leicht über den Rand und können bei Bedarf zugeschnitten werden.)"
             } else { '' }
+            $emptyNote = if (-not $Info.EmptyLayersChecked) {
+                " Hinweis: Leere Ebenen wurden in der Schnellsuche noch nicht geprüft – per 'XCF Analyse' nachholen."
+            } else { '' }
             $detailItems.Add(@{
                 label   = 'Ebenen-Struktur'
                 value   = "$($Info.LayerCount) Ebene(n)$grpInfo$txtInfo$cacheTag"
                 tone    = 'ok'
-                explain = "Saubere Ebenenstruktur$(if ($Info.HiddenLayers -eq 1) { ' (1 Ebene ausgeblendet)' } else { '' }).$extraCropHint"
+                explain = "Saubere Ebenenstruktur$(if ($Info.HiddenLayers -eq 1) { ' (1 Ebene ausgeblendet)' } else { '' }).$extraCropHint$emptyNote"
             })
         }
     } elseif ($Info.IsGz) {
@@ -513,8 +557,14 @@ function Build-AnalyzedRow {
 
     if ($Info.IsGz -and -not $Info.LayersInspected) {
         $actions.Add(@{
-            label  = 'Ebenen tiefenanalysieren (.xcf.gz)'
+            label  = 'Deepscan (.xcf.gz Ebenen prüfen)'
             action = 'DeepInspectGz'
+            style  = 'primary'
+        })
+    } elseif ((-not $Info.IsGz) -and (-not $Info.EmptyLayersChecked)) {
+        $actions.Add(@{
+            label  = 'XCF Analyse (Leere Ebenen prüfen)'
+            action = 'AnalyzeSelected'
             style  = 'primary'
         })
     }
@@ -607,6 +657,12 @@ function Build-AnalyzedRow {
         if ($parts.Count -gt 1) { "$($parts[0]) ($($parts[1]))" } else { $parts[0] }
     } else { '–' }
 
+    $statusText = if ($Info.IsGz) {
+        if ($Info.LayersInspected) { 'Deepscan' } else { 'Meta Daten' }
+    } else {
+        if ($Info.EmptyLayersChecked) { 'Scan' } else { 'Meta Daten' }
+    }
+
     return [pscustomobject]@{
         Row         = @{
             Path       = $Info.Path
@@ -619,6 +675,7 @@ function Build-AnalyzedRow {
             LayersText = $layersCol
             LayerNum   = [int]$Info.LayerCount
             CompText   = $Info.CompressionText
+            Status     = $statusText
             Rating     = $rating
             _rowTone   = $rowTone
             _checked   = $false
@@ -671,14 +728,14 @@ function Invoke-ScanXcf {
 
     $totalFiles = $filePaths.Count
     $rawInfos = New-Object 'System.Collections.Generic.List[object]'
-    $chunkSize = 40
+    $chunkSize = 80
     for ($offset = 0; $offset -lt $totalFiles; $offset += $chunkSize) {
         $take = [Math]::Min($chunkSize, $totalFiles - $offset)
         $pct = [int][Math]::Round(($offset * 100.0) / [Math]::Max(1, $totalFiles))
-        Send-Progress $pct "Analysiere XCF ($offset/$totalFiles)…"
+        Send-Progress $pct "Lese Meta Daten ($offset/$totalFiles)…"
         $slice = New-Object string[] $take
         for ($k = 0; $k -lt $take; $k++) { $slice[$k] = $filePaths[$offset + $k] }
-        $batchRes = [CToolsXcf.XcfReader]::InspectBatch($slice, 6)
+        $batchRes = [CToolsXcf.XcfReader]::InspectBatch($slice, 8, $false)
         foreach ($r in $batchRes) { [void]$rawInfos.Add($r) }
     }
 
@@ -694,7 +751,7 @@ function Invoke-ScanXcf {
     foreach ($inf in ($rawInfos | Sort-Object FileSize -Descending)) {
         $totalBytes += $inf.FileSize
         $cacheHit = $false
-        if ($inf.IsGz -and $inf.IsValid -and (-not $inf.LayersInspected)) {
+        if ($inf.IsValid -and ((-not $inf.LayersInspected) -or (-not $inf.EmptyLayersChecked))) {
             $cacheHit = Apply-GzCacheToInfo -Info $inf -Cache $gzCache
         }
         $b = Build-AnalyzedRow -Info $inf -FromCache $cacheHit
@@ -722,7 +779,7 @@ function Invoke-ScanXcf {
         @{
             label = 'Ebenen-Probleme'
             value = "$countOver übergroß · $countEmpty leer"
-            sub   = 'Rechts anklicken zum Bereinigen'
+            sub   = 'Leere Ebenen per XCF Analyse prüfen'
             tone  = $(if (($countOver + $countEmpty) -gt 0) { 'warn' } else { 'ok' })
         }
         @{
@@ -740,19 +797,20 @@ function Invoke-ScanXcf {
         filterable = $true
         keyField   = 'Path'
         columns    = @(
-            @{ field = 'Name';       header = 'XCF-Datei';   width = 230 }
-            @{ field = 'SizeText';   header = 'Größe';       width = 82;  sortField = 'Bytes' }
-            @{ field = 'DimText';    header = 'Maße (px)';   width = 95 }
-            @{ field = 'Precision';  header = 'Farbtiefe';   width = 90 }
-            @{ field = 'DpiText';    header = 'DPI';         width = 50 }
-            @{ field = 'LayersText'; header = 'Ebenen';      width = 88;  sortField = 'LayerNum' }
-            @{ field = 'CompText';   header = 'Kompr.';      width = 85 }
+            @{ field = 'Name';       header = 'XCF-Datei';   width = 225 }
+            @{ field = 'SizeText';   header = 'Größe';       width = 80;  sortField = 'Bytes' }
+            @{ field = 'DimText';    header = 'Maße (px)';   width = 92 }
+            @{ field = 'Precision';  header = 'Farbtiefe';   width = 88 }
+            @{ field = 'DpiText';    header = 'DPI';         width = 48 }
+            @{ field = 'LayersText'; header = 'Ebenen';      width = 85;  sortField = 'LayerNum' }
+            @{ field = 'CompText';   header = 'Kompr.';      width = 80 }
+            @{ field = 'Status';     header = 'Status';      width = 82 }
             @{ field = 'Rating';     header = 'Diagnose';    width = 0 }
         )
         rows       = $built.ToArray()
     }
-    Send-Log "XCF-Schnellanalyse fertig: $totalFiles Datei(en) ($(Format-Bytes $totalBytes)) | $count32× >16-Bit, $countOver× übergroße Ebenen, $countEmpty× leere Ebenen, $countComp× Kompressionsbedarf." 'ok'
-    Send-Progress 100 "$totalFiles XCF-Datei(en) analysiert – Datei anklicken für Details, Reparatur & Export rechts."
+    Send-Log "XCF-Suche fertig: $totalFiles Datei(en) ($(Format-Bytes $totalBytes)) | $count32× >16-Bit, $countOver× übergroße Ebenen, $countEmpty× leere Ebenen, $countComp× Kompressionsbedarf." 'ok'
+    Send-Progress 100 "$totalFiles XCF-Datei(en) geladen – filtern & Auswahl per 'XCF Analyse' tiefenprüfen."
 }
 
 function Get-SelectedFilePaths {
@@ -1165,6 +1223,46 @@ try {
     switch ($action) {
         'ScanXcf' {
             Invoke-ScanXcf -WorkingDir $workingDir -IncludeSubfolders $includeSub
+        }
+
+        'AnalyzeSelected' {
+            [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
+            if ($paths.Count -eq 0) { throw 'Keine XCF-Datei(en) für die Analyse ausgewählt.' }
+
+            $cache = Load-GzCache
+            $okScan = 0; $okDeep = 0; $err = 0; $idx = 0
+            foreach ($fp in $paths) {
+                $idx++
+                $leaf = Split-Path $fp -Leaf
+                $pct = [int][Math]::Round((($idx - 1) * 100.0) / $paths.Count)
+                $isGzFile = $fp.EndsWith('.xcf.gz', [System.StringComparison]::OrdinalIgnoreCase)
+                $modeTag = if ($isGzFile) { 'Deepscan' } else { 'Scan' }
+                Send-Progress $pct "XCF Analyse [$modeTag] ($idx/$($paths.Count)): $leaf…"
+                try {
+                    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                    $di = if ($isGzFile) {
+                        Invoke-DeepInspectGzFile -GzPath $fp -Cache $cache
+                    } else {
+                        Invoke-FullScanXcfFile -XcfPath $fp -Cache $cache
+                    }
+                    $sw.Stop()
+                    if ($isGzFile) { $okDeep++ } else { $okScan++ }
+                    Send-Log "[$idx/$($paths.Count)] $modeTag OK: $leaf | $($di.LayerCount) Ebene(n), $($di.OversizedLayers) übergroß, $($di.EmptyLayers) leer, $($di.HiddenLayers) ausgeblendet ($([Math]::Round($sw.Elapsed.TotalSeconds, 1)) s)" 'ok'
+                } catch {
+                    $err++
+                    Send-Log "[$idx/$($paths.Count)] Fehler bei $modeTag ($leaf): $($_.Exception.Message)" 'warn'
+                }
+            }
+            Save-GzCache -Cache $cache
+            Invoke-ScanXcf -WorkingDir $workingDir -IncludeSubfolders $includeSub
+            if ($err -gt 0) {
+                Send-Event @{
+                    type  = 'message'
+                    level = 'warn'
+                    title = 'GIMP Werkstatt – XCF Analyse'
+                    text  = "Analyse abgeschlossen (Tabelle aktualisiert).`nScan (.xcf): $okScan`nDeepscan (.xcf.gz): $okDeep`nFehler: $err"
+                }
+            }
         }
 
         'DeepInspectGz' {

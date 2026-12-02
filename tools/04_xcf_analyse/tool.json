@@ -16,10 +16,19 @@
         {
           "type": "button",
           "id": "btnScan",
-          "label": "XCF scannen",
+          "label": "XCF Suche",
           "action": "ScanXcf",
           "style": "primary",
-          "tooltip": "Startet die Schnellanalyse im aktuellen Ordner (kein automatischer Start beim Öffnen)"
+          "tooltip": "Blitzschnelle Suche (Meta Daten & Ebenen-Header in wenigen Sekunden, kein Auto-Scan beim Öffnen)"
+        },
+        {
+          "type": "button",
+          "id": "btnAnalyze",
+          "label": "XCF Analyse",
+          "action": "AnalyzeSelected",
+          "style": "accent",
+          "requiresSelection": true,
+          "tooltip": "Prüft ausgewählte Dateien vollständig inkl. komplett leerer Ebenen (Status: Scan bei .xcf, Deepscan bei .xcf.gz) – Tabelle bleibt erhalten"
         }
       ]
     },

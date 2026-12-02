@@ -47,6 +47,7 @@ namespace CToolsXcf {
         public bool HasResolution;
         public string ColorProfile = "";
         public bool LayersInspected;
+        public bool EmptyLayersChecked;
         public int LayerCount;
         public int GroupCount;
         public int HiddenLayers;
@@ -387,6 +388,10 @@ namespace CToolsXcf {
         }
 
         public static XcfFileInfo Inspect(string filePath) {
+            return Inspect(filePath, true);
+        }
+
+        public static XcfFileInfo Inspect(string filePath, bool checkEmptyLayers) {
             XcfFileInfo info = new XcfFileInfo();
             info.Path = filePath;
             FileInfo fi = new FileInfo(filePath);
@@ -395,8 +400,8 @@ namespace CToolsXcf {
             info.IsGz = fi.Name.EndsWith(".xcf.gz", StringComparison.OrdinalIgnoreCase);
 
             byte[] scratch = new byte[8192];
-            byte[] chunkBuf = new byte[131072];
-            byte[] decompBuf = new byte[4096 * 16];
+            byte[] chunkBuf = checkEmptyLayers ? new byte[131072] : null;
+            byte[] decompBuf = checkEmptyLayers ? new byte[4096 * 16] : null;
             try {
                 using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 16384)) {
                     Stream s = info.IsGz ? (Stream)new GZipStream(fs, CompressionMode.Decompress, true) : (Stream)fs;
@@ -492,7 +497,7 @@ namespace CToolsXcf {
                                          : (info.CompressionCode >= 0) ? ("Code " + info.CompressionCode) : "unbekannt";
                         info.CompressionText = info.IsGz ? ("Gzip (" + innerComp + ")") : innerComp;
 
-                        if (!info.IsGz && s.CanSeek) {
+                        if (checkEmptyLayers && !info.IsGz && s.CanSeek) {
                             info.LayersInspected = true;
                             int ptrSize = (info.Version >= 11) ? 8 : 4;
                             List<long> layerOffsets = new List<long>();
@@ -626,12 +631,15 @@ namespace CToolsXcf {
                                         info.OversizedNames.Add(string.Format("{0} ({1}×{2} px)", lyr.Name, lyr.Width, lyr.Height));
                                     }
 
-                                    if (CheckLayerEmpty(fs, info.FileSize, ptrSize, info.CompressionCode, info.IsFloat, lyr, scratch, chunkBuf, decompBuf)) {
+                                    if (checkEmptyLayers && CheckLayerEmpty(fs, info.FileSize, ptrSize, info.CompressionCode, info.IsFloat, lyr, scratch, chunkBuf, decompBuf)) {
                                         lyr.IsEmpty = true;
                                         info.EmptyLayers++;
                                         info.EmptyNames.Add(lyr.Name);
                                     }
                                 }
+                            }
+                            if (checkEmptyLayers) {
+                                info.EmptyLayersChecked = true;
                             }
                         }
                     } finally {
@@ -645,11 +653,15 @@ namespace CToolsXcf {
         }
 
         public static XcfFileInfo[] InspectBatch(string[] paths, int maxParallel) {
+            return InspectBatch(paths, maxParallel, true);
+        }
+
+        public static XcfFileInfo[] InspectBatch(string[] paths, int maxParallel, bool checkEmptyLayers) {
             XcfFileInfo[] results = new XcfFileInfo[paths.Length];
             ParallelOptions opts = new ParallelOptions();
             opts.MaxDegreeOfParallelism = Math.Max(1, maxParallel);
             Parallel.For(0, paths.Length, opts, delegate(int i) {
-                results[i] = Inspect(paths[i]);
+                results[i] = Inspect(paths[i], checkEmptyLayers);
             });
             return results;
         }
