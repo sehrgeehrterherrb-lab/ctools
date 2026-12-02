@@ -382,7 +382,7 @@ function Build-AnalyzedRow {
             label   = 'Farbtiefe & Profil'
             value   = "$($Info.PrecisionText)$profSuffix"
             tone    = 'danger'
-            explain = "$($Info.PrecisionText) bläht die Datei massiv auf und entsteht oft unbemerkt beim Import. Empfehlung für GIMP-Master-Vorlagen: 16-Bit Ganzzahl (Integer) – volle Reserve für sanfte Aquarell-/Farbverläufe bei halber Dateigröße! Erst beim finalen Druck-Export (★ print24) wird auf 8-Bit + CMYK (ISO Coated v2) heruntergerechnet. Lösung: Rechts auf '→ 16-Bit Ganzzahl' klicken."
+            explain = "$($Info.PrecisionText) bläht die Datei massiv auf und entsteht oft unbemerkt beim Import. Empfehlung für GIMP-Master-Vorlagen: 16-Bit Ganzzahl (Integer). Erst beim finalen Druck-Export (★ print24) auf 8-Bit + CMYK (ISO Coated v2) reduzieren. Lösung: Datei anhaken und oben unter 'Farbtiefe & Profil' umstellen."
         })
     } elseif ($is16Bit) {
         $explain16 = if ($Info.IsFloat) {
@@ -415,7 +415,7 @@ function Build-AnalyzedRow {
             label   = 'Zu große Ebenen'
             value   = "$($Info.OversizedLayers) Ebene(n) deutlich > Leinwand (${sampleOver})"
             tone    = 'warn'
-            explain = "Die Leinwand misst $($Info.Width)×$($Info.Height) px, aber einzelne Ebenen reichen bis $($Info.MaxLayerW)×$($Info.MaxLayerH) px! Unsichtbarer Überstand außerhalb der Leinwand kostet enorm viel RAM und Speicherplatz. Lösung: Button 'Ebenen auf Bildgröße zuschneiden' rechts (Textebenen & Gruppen bleiben geschützt)."
+            explain = "Die Leinwand misst $($Info.Width)×$($Info.Height) px, aber einzelne Ebenen reichen bis $($Info.MaxLayerW)×$($Info.MaxLayerH) px! Unsichtbarer Überstand kostet RAM und Speicherplatz. Lösung: Oben unter 'Ebenen → Zuschneiden' (Textebenen & Gruppen bleiben geschützt)."
         })
     }
 
@@ -429,7 +429,7 @@ function Build-AnalyzedRow {
             label   = 'Absolut leere Ebenen'
             value   = "$($Info.EmptyLayers) komplett leer: $sampleEmpty"
             tone    = 'warn'
-            explain = "Diese Ebenen enthalten keinen einzigen sichtbaren Pixel (100 % Alpha = 0) bzw. sind leere Ebenengruppen. Praxis-Tipp: Prüfe kurz die Namen oben (manchmal dienen leere Ebenen wie 'bleed' als reine Gedächtnisstütze) – ansonsten per Button 'Leere Ebenen löschen' sauber entfernen."
+            explain = "Diese Ebenen enthalten keinen sichtbaren Pixel (100 % Alpha = 0) bzw. sind leere Gruppen. Tipp: Kurz die Namen prüfen (z. B. Hilfsebenen wie 'bleed') – sonst oben unter 'Ebenen → Leere löschen' entfernen."
         })
     }
 
@@ -465,7 +465,7 @@ function Build-AnalyzedRow {
             label   = 'Ebenen-Analyse (.xcf.gz)'
             value   = 'Im Schnellscan übersprungen'
             tone    = 'normal'
-            explain = "Für maximale Geschwindigkeit im Batch-Scan werden .xcf.gz-Archive nicht automatisch entpackt. Klicke unten auf 'Ebenen tiefenanalysieren (.xcf.gz)' – die Datei wird RAM-schonend geprüft und das Ergebnis dauerhaft im lokalen Cache gespeichert (automatisch aktuell, bis die Datei geändert wird)."
+            explain = "Im Schnellscan werden Ebenen noch nicht geprüft. Klicke unten auf 'Tiefenanalyse' (Ergebnis wird dauerhaft gecacht, bis die Datei geändert wird)."
         })
     }
 
@@ -499,7 +499,7 @@ function Build-AnalyzedRow {
             label   = 'Kompression'
             value   = "Nur Standard-RLE bei $(Format-Bytes $Info.FileSize)"
             tone    = 'danger'
-            explain = "Bei großen Dateien über 100 MB ist GIMPs Standard-RLE ungenügend! Lösung: Rechts auf 'Komprimieren (.xcf.gz)' klicken (spart meist 25–45 %, also viele Dutzend bis Hunderte MB, 100 % verlustfrei mit SHA-256) – oder künftig beim Speichern in GIMP den Haken bei 'Bessere, aber langsamere Kompression (zlib)' setzen."
+            explain = "Bei Dateien über 100 MB ist Standard-RLE ungenügend! Lösung: Oben unter 'Kompression → .xcf.gz' packen (spart meist 25–45 %, 100 % verlustfrei mit SHA-256) oder in GIMP beim Speichern zlib aktivieren."
         })
     } elseif ($Info.FileSize -ge 25MB) {
         $isPoorComp = $true
@@ -530,7 +530,7 @@ function Build-AnalyzedRow {
     if ($p24.Text) {
         $dpiExplain = $p24.Text
         if ($dpiLow) {
-            $dpiExplain += " Achtung: Die Pixelzahl passt zu ★ print24, aber der DPI-Wert steht noch auf $([Math]::Round($Info.DpiX, 0)) dpi – per Button 'Auf 300 dpi setzen' korrigieren!"
+            $dpiExplain += " Achtung: Die Pixelzahl passt zu ★ print24, aber DPI steht auf $([Math]::Round($Info.DpiX, 0)) – oben unter 'DPI → DPI setzen' in < 1 ms korrigieren!"
         } else {
             $dpiExplain += " Für ★ print24 Export: 8-Bit, CMYK (ISO Coated v2), ≥ 300 dpi, 2 mm Beschnitt."
         }
@@ -550,103 +550,23 @@ function Build-AnalyzedRow {
         '✓ OK'
     }
 
-    # --- Einzeldatei-Tools & Exportfunktionen im rechten Detailfenster ---
+    # --- Kompakte Einzeldatei-Aktionen (max. 4 Buttons für 2×2-Raster rechts) ---
     $actions = New-Object 'System.Collections.Generic.List[object]'
-    $actions.Add(@{ label = 'In GIMP öffnen'; type = 'openFile' })
-    $actions.Add(@{ label = 'Skalieren & Druckmaß…'; action = 'ScaleXcfDialog'; style = 'accent' })
+    $actions.Add(@{ label = 'In GIMP öffnen';     type   = 'openFile' })
+    $actions.Add(@{ label = 'Im Explorer zeigen'; action = 'OpenExportFolder' })
+    $actions.Add(@{ label = 'Skalieren';          action = 'ScaleXcfDialog'; style = 'accent' })
 
     if ($Info.IsGz -and -not $Info.LayersInspected) {
         $actions.Add(@{
-            label  = 'Deepscan (.xcf.gz Ebenen prüfen)'
+            label  = 'Tiefenanalyse'
             action = 'DeepInspectGz'
             style  = 'primary'
         })
     } elseif ((-not $Info.IsGz) -and (-not $Info.EmptyLayersChecked)) {
         $actions.Add(@{
-            label  = 'XCF Analyse (Leere Ebenen prüfen)'
+            label  = 'Tiefenanalyse'
             action = 'AnalyzeSelected'
             style  = 'primary'
-        })
-    }
-
-    if ($isHighDepth) {
-        $actions.Add(@{
-            label   = '→ 16-Bit Ganzzahl (Master)'
-            action  = 'QuickFix16Bit'
-            style   = 'primary'
-            confirm = "Farbtiefe dieser Datei per GIMP Console auf 16-Bit Ganzzahl umstellen?`n$($Info.Name)"
-        })
-    }
-    if ($Info.OversizedLayers -gt 0 -or $Info.OutOfBoundsLayers -gt 0) {
-        $actions.Add(@{
-            label   = 'Ebenen auf Bildgröße zuschneiden'
-            action  = 'CropLayersBatch'
-            style   = 'primary'
-            confirm = "Überstehende Ebenen in dieser Datei per GIMP Console auf Leinwandgröße ($($Info.Width)×$($Info.Height) px) zuschneiden?`n$($Info.Name)"
-        })
-    }
-    if ($Info.EmptyLayers -gt 0) {
-        $actions.Add(@{
-            label   = 'Leere Ebenen löschen'
-            action  = 'DeleteEmptyLayersBatch'
-            confirm = "Komplett leere Ebenen ($($Info.EmptyLayers)) in dieser Datei per GIMP Console löschen?`n$($Info.Name)"
-        })
-    }
-    if ([Math]::Abs($Info.DpiX - 300.0) -gt 0.5) {
-        $actions.Add(@{
-            label   = 'Auf 300 dpi setzen'
-            action  = 'Set300DpiBatch'
-            confirm = "Druckauflösung dieser Datei ohne Pixel-Skalierung auf 300 dpi setzen?`n$($Info.Name)"
-        })
-    }
-
-    # Direkte Einzeldatei-Exporte
-    $actions.Add(@{
-        label   = '★ print24 CMYK-PDF Export'
-        action  = 'ExportPrint24Pdf'
-        style   = 'primary'
-        confirm = "Druckfertiges ★ print24 CMYK-PDF (ISO Coated v2, 8-Bit, 300 dpi – direkt für Sammeldruck) exportieren?`n$($Info.Name)"
-    })
-    $actions.Add(@{
-        label   = 'Export (Profil oben)'
-        action  = 'ExportBatch'
-        style   = 'accent'
-        confirm = "Diese Datei mit dem oben im Ribbon gewählten Export-Profil exportieren?`n$($Info.Name)"
-    })
-    $actions.Add(@{
-        label   = '★ print24 CMYK-TIFF Export'
-        action  = 'ExportPrint24Cmyk'
-        confirm = "Druckfertiges ★ print24 CMYK-TIFF (ISO Coated v2, 8-Bit, 300 dpi) für diese Datei exportieren?`n$($Info.Name)"
-    })
-    $actions.Add(@{
-        label   = 'Social-Media-Paket Export'
-        action  = 'ExportSocialPack'
-        style   = 'accent'
-        confirm = "Social-Media-Paket (JPG 2048 px + WebP 1080 px + PNG transparent) in einem Rutsch exportieren?`n$($Info.Name)"
-    })
-
-    $actions.Add(@{
-        label  = 'Im Explorer zeigen'
-        action = 'OpenExportFolder'
-    })
-
-    if ($Info.IsGz) {
-        if ($Info.LayersInspected) {
-            $actions.Add(@{
-                label  = 'Ebenen neu prüfen (.xcf.gz)'
-                action = 'DeepInspectGz'
-            })
-        }
-        $actions.Add(@{
-            label   = 'Entpacken (.xcf)'
-            action  = 'DecompressBatch'
-            confirm = "Diese Datei wieder nach .xcf entpacken?`n$($Info.Name)"
-        })
-    } else {
-        $actions.Add(@{
-            label   = 'Komprimieren (.xcf.gz)'
-            action  = 'CompressBatch'
-            confirm = "Diese Datei 100 % verlustfrei (SHA-256 geprüft) als .xcf.gz komprimieren?`n$($Info.Name)"
         })
     }
 
