@@ -662,7 +662,10 @@ def run_scale_xcf(job):
     target_h = int(job.get('target_height', 0) or 0)
     target_dpi = float(job.get('target_dpi', 300.0) or 300.0)
     interp_key = str(job.get('interpolation', 'nohalo') or 'nohalo').lower()
-    save_as_copy = bool(job.get('save_as_copy', True))
+    output_mode = str(job.get('output_mode', '') or '').lower()
+    if not output_mode:
+        output_mode = 'xcf_copy' if bool(job.get('save_as_copy', True)) else 'xcf_overwrite'
+    export_fmt = str(job.get('export_format', 'png') or 'png').lower()
     copy_suffix = str(job.get('copy_suffix', '_skaliert') or '_skaliert')
     keep_backup = bool(job.get('keep_backup', True))
 
@@ -687,10 +690,30 @@ def run_scale_xcf(job):
         if target_dpi > 0:
             img.set_resolution(target_dpi, target_dpi)
 
-        ext_suffix = '.xcf.gz' if src_path.lower().endswith('.xcf.gz') else '.xcf'
-        emit_progress(75, f"Speichere skalierte XCF…")
+        if output_mode == 'export':
+            emit_progress(75, f"Exportiere als {export_fmt.upper()}…")
+            pdb = Gimp.get_pdb()
+            target_cfg = {
+                'format': export_fmt,
+                'suffix': copy_suffix,
+                'subfolder': '',
+                'dpi': target_dpi,
+                'bit_depth': 8,
+                'flatten': (export_fmt in ('jpg', 'jpeg')),
+                'color_mode': 'srgb',
+                'quality': 92 if export_fmt in ('jpg', 'jpeg') else 90,
+                'tiff_compression': 'lzw',
+            }
+            out_path = export_single_target(pdb, img, src_path, target_cfg, job, None)
+            img.delete()
+            img = None
+            emit_log(f"Skaliert & exportiert ({export_fmt.upper()}): {os.path.basename(out_path)} ({orig_w}×{orig_h} → {target_w}×{target_h} px @ {int(round(target_dpi))} dpi, {interp_key})", 'ok')
+            return {'output_path': out_path, 'orig_w': orig_w, 'orig_h': orig_h, 'target_w': target_w, 'target_h': target_h, 'output_mode': 'export'}
 
-        if save_as_copy:
+        ext_suffix = '.xcf.gz' if src_path.lower().endswith('.xcf.gz') else '.xcf'
+        emit_progress(75, "Speichere skalierte XCF…")
+
+        if output_mode == 'xcf_copy':
             stem = get_xcf_stem(src_path)
             out_path = unique_output_path(os.path.join(os.path.dirname(src_path), f"{stem}{copy_suffix}{ext_suffix}"), allow_overwrite=False)
             ok_save = Gimp.file_save(Gimp.RunMode.NONINTERACTIVE, img, Gio.File.new_for_path(out_path), None)
@@ -698,8 +721,8 @@ def run_scale_xcf(job):
             img = None
             if not ok_save or not verify_xcf_file(out_path):
                 raise RuntimeError("GIMP-Speicherung der skalierten Kopie ergab keine gültige XCF-Datei.")
-            emit_log(f"Skaliert (Kopie): {os.path.basename(out_path)} ({orig_w}×{orig_h} → {target_w}×{target_h} px @ {int(round(target_dpi))} dpi, {interp_key})", 'ok')
-            return {'output_path': out_path, 'orig_w': orig_w, 'orig_h': orig_h, 'target_w': target_w, 'target_h': target_h}
+            emit_log(f"Skaliert (XCF-Kopie): {os.path.basename(out_path)} ({orig_w}×{orig_h} → {target_w}×{target_h} px @ {int(round(target_dpi))} dpi, {interp_key})", 'ok')
+            return {'output_path': out_path, 'orig_w': orig_w, 'orig_h': orig_h, 'target_w': target_w, 'target_h': target_h, 'output_mode': 'xcf_copy'}
         else:
             tmp_path = os.path.join(os.path.dirname(src_path), f".ctools_tmp_scale_{os.getpid()}{ext_suffix}")
             if os.path.exists(tmp_path):
@@ -718,7 +741,7 @@ def run_scale_xcf(job):
                 move_with_retry(tmp_path, src_path, use_replace=True)
                 tmp_path = None
             emit_log(f"Skaliert (Original ersetzt): {fname} ({orig_w}×{orig_h} → {target_w}×{target_h} px @ {int(round(target_dpi))} dpi, {interp_key})", 'ok')
-            return {'output_path': src_path, 'orig_w': orig_w, 'orig_h': orig_h, 'target_w': target_w, 'target_h': target_h}
+            return {'output_path': src_path, 'orig_w': orig_w, 'orig_h': orig_h, 'target_w': target_w, 'target_h': target_h, 'output_mode': 'xcf_overwrite'}
     except Exception:
         if tmp_path and os.path.exists(tmp_path):
             try:

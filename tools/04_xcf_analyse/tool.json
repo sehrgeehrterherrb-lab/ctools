@@ -29,6 +29,13 @@
           "style": "accent",
           "requiresSelection": true,
           "tooltip": "Prüft ausgewählte Dateien vollständig inkl. komplett leerer Ebenen (Status: Scan bei .xcf, Deepscan bei .xcf.gz) – Tabelle bleibt erhalten"
+        },
+        {
+          "type": "button",
+          "id": "btnScaleAny",
+          "label": "Bild skalieren…",
+          "action": "ScaleAnyFileDialog",
+          "tooltip": "Öffnet den Skalier- & Druckmaß-Rechner für beliebige PNG-, JPG-, TIFF- oder XCF-Dateien (ohne vorherigen Scan)"
         }
       ]
     },

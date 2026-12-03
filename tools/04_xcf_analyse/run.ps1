@@ -1312,41 +1312,96 @@ try {
             [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
             if ($paths.Count -eq 0) { throw 'Keine XCF-Datei ausgewählt.' }
             $srcPath = $paths[0]
-            Ensure-XcfReaderLoaded
-            $info = [CToolsXcf.XcfReader]::Inspect($srcPath)
-            if (-not $info.IsValid) { throw "Datei konnte nicht gelesen werden: $($info.Error)" }
-
             $dlgScript = Join-Path $ScriptDir 'scale_dialog.ps1'
             if (-not (Test-Path -LiteralPath $dlgScript)) { throw "Dialog-Skript fehlt: $dlgScript" }
             . $dlgScript
 
-            $choice = Show-ScaleXcfDialog -FilePath $srcPath -OrigWidth $info.Width -OrigHeight $info.Height -OrigDpi $info.DpiX -PrecisionText $info.PrecisionText
+            $meta = Get-ScaleImageMeta -Path $srcPath
+            $choice = Show-ScaleXcfDialog -FilePath $meta.Path -OrigWidth $meta.Width -OrigHeight $meta.Height -OrigDpi $meta.Dpi -PrecisionText $meta.PrecisionText
             if ($null -eq $choice) {
                 Send-Log "Skalierung abgebrochen." 'info'
                 break
             }
 
-            Send-Progress -1 "Skaliere $(Split-Path $srcPath -Leaf) per GIMP 3 Console…"
+            $actualSrc = [string]$choice.SourcePath
+            Send-Progress -1 "Skaliere $(Split-Path $actualSrc -Leaf) per GIMP 3 Console…"
             $res = Invoke-GimpEngine -JobPayload @{
                 mode          = 'scale_xcf'
-                file          = $srcPath
+                file          = $actualSrc
                 target_width  = [int]$choice.TargetWidth
                 target_height = [int]$choice.TargetHeight
                 target_dpi    = [double]$choice.TargetDpi
                 interpolation = [string]$choice.Interpolation
-                save_as_copy  = [bool]$choice.SaveAsCopy
+                output_mode   = [string]$choice.OutputMode
+                export_format = [string]$choice.ExportFormat
                 copy_suffix   = [string]$choice.CopySuffix
                 keep_backup   = $true
             }
 
-            Invoke-ScanXcf -WorkingDir $workingDir -IncludeSubfolders $includeSub
-            $outName = Split-Path ([string]$res.output_path) -Leaf
-            $outSize = Format-Bytes ((Get-Item -LiteralPath ([string]$res.output_path)).Length)
+            $outPath = [string]$res.output_path
+            if ([string]$choice.OutputMode -ne 'export') {
+                Invoke-ScanXcf -WorkingDir $workingDir -IncludeSubfolders $includeSub
+            } else {
+                Send-Progress 100 "Exportiert: $(Split-Path $outPath -Leaf)"
+            }
+            if ($choice.OpenInExplorer -and (Test-Path -LiteralPath $outPath -PathType Leaf)) {
+                try { Start-Process -FilePath 'explorer.exe' -ArgumentList "/select,`"$outPath`"" } catch {}
+            }
+            $outName = Split-Path $outPath -Leaf
+            $outSize = Format-Bytes ((Get-Item -LiteralPath $outPath).Length)
             Send-Event @{
                 type  = 'message'
                 level = 'info'
                 title = 'GIMP Werkstatt – Skalierung'
-                text  = "Skalierung erfolgreich abgeschlossen!`nDatei: $outName ($outSize)`nMaße: $($res.orig_w)×$($res.orig_h) → $($res.target_w)×$($res.target_h) px @ $([Math]::Round($choice.TargetDpi, 0)) dpi`nAlgorithmus: $($choice.Interpolation)"
+                text  = "Skalierung erfolgreich abgeschlossen!`nDatei: $outName ($outSize)`nOrdner: $(Split-Path -Parent $outPath)`nMaße: $($res.orig_w)×$($res.orig_h) → $($res.target_w)×$($res.target_h) px @ $([Math]::Round($choice.TargetDpi, 0)) dpi`nAlgorithmus: $($choice.Interpolation)"
+            }
+        }
+
+        'ScaleAnyFileDialog' {
+            $dlgScript = Join-Path $ScriptDir 'scale_dialog.ps1'
+            if (-not (Test-Path -LiteralPath $dlgScript)) { throw "Dialog-Skript fehlt: $dlgScript" }
+            . $dlgScript
+
+            $picked = Show-ScaleFilePicker -InitialDirectory $workingDir
+            if (-not $picked) {
+                Send-Log "Skalierung abgebrochen (keine Datei gewählt)." 'info'
+                break
+            }
+
+            $meta = Get-ScaleImageMeta -Path $picked
+            $choice = Show-ScaleXcfDialog -FilePath $meta.Path -OrigWidth $meta.Width -OrigHeight $meta.Height -OrigDpi $meta.Dpi -PrecisionText $meta.PrecisionText
+            if ($null -eq $choice) {
+                Send-Log "Skalierung abgebrochen." 'info'
+                break
+            }
+
+            $actualSrc = [string]$choice.SourcePath
+            Send-Progress -1 "Skaliere $(Split-Path $actualSrc -Leaf) per GIMP 3 Console…"
+            $res = Invoke-GimpEngine -JobPayload @{
+                mode          = 'scale_xcf'
+                file          = $actualSrc
+                target_width  = [int]$choice.TargetWidth
+                target_height = [int]$choice.TargetHeight
+                target_dpi    = [double]$choice.TargetDpi
+                interpolation = [string]$choice.Interpolation
+                output_mode   = [string]$choice.OutputMode
+                export_format = [string]$choice.ExportFormat
+                copy_suffix   = [string]$choice.CopySuffix
+                keep_backup   = $true
+            }
+
+            $outPath = [string]$res.output_path
+            Send-Progress 100 "Fertig: $(Split-Path $outPath -Leaf)"
+            if ($choice.OpenInExplorer -and (Test-Path -LiteralPath $outPath -PathType Leaf)) {
+                try { Start-Process -FilePath 'explorer.exe' -ArgumentList "/select,`"$outPath`"" } catch {}
+            }
+            $outName = Split-Path $outPath -Leaf
+            $outSize = Format-Bytes ((Get-Item -LiteralPath $outPath).Length)
+            Send-Event @{
+                type  = 'message'
+                level = 'info'
+                title = 'GIMP Werkstatt – Skalierung'
+                text  = "Skalierung erfolgreich abgeschlossen!`nDatei: $outName ($outSize)`nOrdner: $(Split-Path -Parent $outPath)`nMaße: $($res.orig_w)×$($res.orig_h) → $($res.target_w)×$($res.target_h) px @ $([Math]::Round($choice.TargetDpi, 0)) dpi`nAlgorithmus: $($choice.Interpolation)"
             }
         }
 

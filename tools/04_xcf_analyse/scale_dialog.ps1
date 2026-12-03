@@ -1,15 +1,85 @@
 ﻿#requires -Version 5.1
 <#
 ctools 04_xcf_analyse – Interaktiver WPF-Dialog: Skalieren & Druckmaß-Rechner
-Ermöglicht Umrechnung zwischen cm / mm / px bei Ziel-DPI, Seitenverhältnis-Sperre,
-Algorithmus-Wahl (NoHalo / LoHalo / Kubisch / Linear / Keine) und Live-Qualitäts-Ampel.
+Unterstützt XCF, XCF.GZ, PNG, JPG, TIFF, BMP & WebP.
+Bietet Live-Umrechnung (cm / mm / px bei Ziel-DPI), Seitenverhältnis-Sperre,
+Algorithmus-Wahl (NoHalo / LoHalo / Kubisch / Linear / Keine), Qualitäts-Ampel,
+'Andere Datei…'-Auswahl und Direkt-Export als PNG / JPG / TIFF / WebP.
 #>
+
+function Get-ScaleImageMeta {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "Datei nicht gefunden: $Path"
+    }
+    $isXcf = ($Path.EndsWith('.xcf', [System.StringComparison]::OrdinalIgnoreCase) -or
+              $Path.EndsWith('.xcf.gz', [System.StringComparison]::OrdinalIgnoreCase))
+
+    if ($isXcf) {
+        if (-not ('CToolsXcf.XcfReader' -as [type])) {
+            $csPath = Join-Path (Split-Path -Parent $PSCommandPath) 'xcf_reader.cs'
+            if (Test-Path -LiteralPath $csPath) {
+                Add-Type -TypeDefinition ([System.IO.File]::ReadAllText($csPath, [System.Text.Encoding]::UTF8)) -Language CSharp
+            }
+        }
+        $info = [CToolsXcf.XcfReader]::Inspect($Path, $false)
+        if (-not $info.IsValid) { throw "XCF konnte nicht gelesen werden: $($info.Error)" }
+        return [pscustomobject]@{
+            Path          = $Path
+            Width         = [int]$info.Width
+            Height        = [int]$info.Height
+            Dpi           = if ($info.DpiX -ge 10) { [double]$info.DpiX } else { 300.0 }
+            PrecisionText = [string]$info.PrecisionText
+            IsXcf         = $true
+        }
+    }
+
+    # Raster image (PNG, JPG, TIFF, BMP, ...) via WPF BitmapDecoder (fast, header-only, preserves DPI)
+    Add-Type -AssemblyName PresentationCore
+    $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    try {
+        $dec = [System.Windows.Media.Imaging.BitmapDecoder]::Create(
+            $fs,
+            [System.Windows.Media.Imaging.BitmapCreateOptions]::DelayCreation,
+            [System.Windows.Media.Imaging.BitmapCacheOption]::None
+        )
+        $frame = $dec.Frames[0]
+        $dpi = if ($frame.DpiX -ge 10 -and $frame.DpiX -le 2400) { [Math]::Round($frame.DpiX, 1) } else { 96.0 }
+        $extLabel = ([System.IO.Path]::GetExtension($Path).TrimStart('.').ToUpperInvariant())
+        return [pscustomobject]@{
+            Path          = $Path
+            Width         = [int]$frame.PixelWidth
+            Height        = [int]$frame.PixelHeight
+            Dpi           = [double]$dpi
+            PrecisionText = "$extLabel ($($frame.Format.BitsPerPixel)-bit)"
+            IsXcf         = $false
+        }
+    } finally {
+        $fs.Dispose()
+    }
+}
+
+function Show-ScaleFilePicker {
+    param([string]$InitialDirectory = '')
+    Add-Type -AssemblyName PresentationFramework
+    $dlg = New-Object Microsoft.Win32.OpenFileDialog
+    $dlg.Title = 'Bild oder XCF zum Skalieren auswählen'
+    $dlg.Filter = 'Bilder & GIMP (*.png;*.jpg;*.jpeg;*.tif;*.tiff;*.bmp;*.xcf;*.xcf.gz)|*.png;*.jpg;*.jpeg;*.tif;*.tiff;*.bmp;*.xcf;*.xcf.gz|PNG-Dateien (*.png)|*.png|GIMP XCF (*.xcf;*.xcf.gz)|*.xcf;*.xcf.gz|Alle Dateien (*.*)|*.*'
+    if ($InitialDirectory -and (Test-Path -LiteralPath $InitialDirectory -PathType Container)) {
+        $dlg.InitialDirectory = $InitialDirectory
+    }
+    if ($dlg.ShowDialog() -eq $true) {
+        return $dlg.FileName
+    }
+    return $null
+}
 
 function Show-ScaleXcfDialog {
     param(
         [Parameter(Mandatory = $true)][string]$FilePath,
-        [Parameter(Mandatory = $true)][int]$OrigWidth,
-        [Parameter(Mandatory = $true)][int]$OrigHeight,
+        [int]$OrigWidth = 0,
+        [int]$OrigHeight = 0,
         [double]$OrigDpi = 300.0,
         [string]$PrecisionText = ''
     )
@@ -18,25 +88,32 @@ function Show-ScaleXcfDialog {
     Add-Type -AssemblyName PresentationCore
     Add-Type -AssemblyName WindowsBase
 
-    $fileName = [System.IO.Path]::GetFileName($FilePath)
-    $safeDpi = if ($OrigDpi -ge 10) { [Math]::Round($OrigDpi, 1) } else { 300.0 }
-    $origCmW300 = [Math]::Round($OrigWidth * 2.54 / 300.0, 1)
-    $origCmH300 = [Math]::Round($OrigHeight * 2.54 / 300.0, 1)
-    $aspect = [double]$OrigWidth / [double][Math]::Max(1, $OrigHeight)
+    if ($OrigWidth -le 0 -or $OrigHeight -le 0) {
+        $m = Get-ScaleImageMeta -Path $FilePath
+        $OrigWidth     = $m.Width
+        $OrigHeight    = $m.Height
+        $OrigDpi       = $m.Dpi
+        $PrecisionText = $m.PrecisionText
+    }
 
     [xml]$xaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="GIMP Werkstatt – Skalieren &amp; Druckmaß-Rechner"
-        Width="560" SizeToContent="Height" ResizeMode="NoResize"
+        Width="580" SizeToContent="Height" ResizeMode="NoResize"
         WindowStartupLocation="CenterScreen" Background="#F8FAFC" FontFamily="Segoe UI">
     <StackPanel Margin="16">
-        <!-- Kopf: Ist-Zustand -->
+        <!-- Kopf: Ist-Zustand + Andere Datei wählen -->
         <Border Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Padding="12,10" Margin="0,0,0,12">
-            <StackPanel>
-                <TextBlock x:Name="TxtFileName" FontSize="14" FontWeight="SemiBold" Foreground="#0F172A" TextTrimming="CharacterEllipsis"/>
-                <TextBlock x:Name="TxtOrigInfo" FontSize="12" Foreground="#475569" Margin="0,3,0,0"/>
-            </StackPanel>
+            <DockPanel>
+                <Button x:Name="BtnPickFile" DockPanel.Dock="Right" Content="Andere Datei…" Padding="10,4" Height="28"
+                        Margin="10,0,0,0" VerticalAlignment="Center"
+                        Background="#EFF6FF" BorderBrush="#93C5FD" Foreground="#1D4ED8" FontSize="12" FontWeight="SemiBold"/>
+                <StackPanel>
+                    <TextBlock x:Name="TxtFileName" FontSize="14" FontWeight="SemiBold" Foreground="#0F172A" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock x:Name="TxtOrigInfo" FontSize="12" Foreground="#475569" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+            </DockPanel>
         </Border>
 
         <!-- Presets -->
@@ -124,11 +201,21 @@ function Show-ScaleXcfDialog {
             </StackPanel>
         </Border>
 
-        <!-- Speicher-Option -->
+        <!-- Ausgabe / Speicher-Option -->
         <Border Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,14">
             <StackPanel>
-                <RadioButton x:Name="RadSaveCopy" Content="Als neue Kopie neben Original speichern (empfohlen)" IsChecked="True" FontSize="12" Foreground="#0F172A" Margin="0,0,0,4"/>
-                <RadioButton x:Name="RadOverwrite" Content="Original-XCF ersetzen (mit .bak-Backup)" FontSize="12" Foreground="#475569"/>
+                <DockPanel Margin="0,0,0,6">
+                    <RadioButton x:Name="RadExportDirect" Content="Direkt exportieren als:" IsChecked="True" VerticalAlignment="Center" FontSize="12" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,10,0"/>
+                    <ComboBox x:Name="CmbExportFmt" Height="25" FontSize="12" VerticalContentAlignment="Center">
+                        <ComboBoxItem Content="PNG (verlustfrei, mit Transparenz)" Tag="png" IsSelected="True"/>
+                        <ComboBoxItem Content="JPG (sRGB, Qualität 92 %, ohne Transparenz)" Tag="jpg"/>
+                        <ComboBoxItem Content="TIFF (LZW verlustfrei, Druck)" Tag="tiff"/>
+                        <ComboBoxItem Content="WebP (kompakt, Web/Social)" Tag="webp"/>
+                    </ComboBox>
+                </DockPanel>
+                <RadioButton x:Name="RadSaveCopy" Content="Als neue XCF-Kopie neben Original speichern" FontSize="12" Foreground="#334155" Margin="0,0,0,4"/>
+                <RadioButton x:Name="RadOverwrite" Content="Original-XCF ersetzen (mit .bak-Backup)" FontSize="12" Foreground="#64748B" Margin="0,0,0,6"/>
+                <CheckBox x:Name="ChkOpenExplorer" Content="Erzeugte Datei danach im Explorer zeigen" IsChecked="True" FontSize="11.5" Foreground="#475569"/>
             </StackPanel>
         </Border>
 
@@ -147,6 +234,7 @@ function Show-ScaleXcfDialog {
     $reader = New-Object System.Xml.XmlNodeReader $xaml
     $win = [Windows.Markup.XamlReader]::Load($reader)
 
+    $btnPickFile     = $win.FindName('BtnPickFile')
     $txtFileName     = $win.FindName('TxtFileName')
     $txtOrigInfo     = $win.FindName('TxtOrigInfo')
     $cmbPreset       = $win.FindName('CmbPreset')
@@ -165,14 +253,23 @@ function Show-ScaleXcfDialog {
     $boxQuality      = $win.FindName('BoxQuality')
     $txtQualityTitle = $win.FindName('TxtQualityTitle')
     $txtQualityDetail= $win.FindName('TxtQualityDetail')
+    $radExportDirect = $win.FindName('RadExportDirect')
+    $cmbExportFmt    = $win.FindName('CmbExportFmt')
     $radSaveCopy     = $win.FindName('RadSaveCopy')
+    $radOverwrite    = $win.FindName('RadOverwrite')
+    $chkOpenExplorer = $win.FindName('ChkOpenExplorer')
     $btnCancel       = $win.FindName('BtnCancel')
     $btnOk           = $win.FindName('BtnOk')
 
-    $txtFileName.Text = $fileName
-    $txtOrigInfo.Text = "Ist: ${OrigWidth} × ${OrigHeight} px · ${safeDpi} dpi · ${PrecisionText}  |  Bei 300 dpi: ${origCmW300} × ${origCmH300} cm"
+    # Mutable state for the currently loaded file (updated when 'Andere Datei…' is clicked)
+    $script:CurPath       = $FilePath
+    $script:CurOrigW      = [int]$OrigWidth
+    $script:CurOrigH      = [int]$OrigHeight
+    $script:CurOrigDpi    = if ($OrigDpi -ge 10) { [Math]::Round($OrigDpi, 1) } else { 300.0 }
+    $script:CurPrecText   = $PrecisionText
+    $script:CurAspect     = [double]$OrigWidth / [double][Math]::Max(1, $OrigHeight)
+    $script:CurIsXcf      = ($FilePath.EndsWith('.xcf', [System.StringComparison]::OrdinalIgnoreCase) -or $FilePath.EndsWith('.xcf.gz', [System.StringComparison]::OrdinalIgnoreCase))
 
-    # Presets
     $presets = @(
         @{ Label = '— Freie Eingabe —';                               Unit = '';   W = 0;    H = 0;    Dpi = 0 }
         @{ Label = 'DIN A5 (14,8 × 21,0 cm @ 300 dpi)';               Unit = 'cm'; W = 14.8; H = 21.0; Dpi = 300 }
@@ -259,11 +356,10 @@ function Show-ScaleXcfDialog {
 
         $txtCalcPixels.Text = "Ziel: ${tW} × ${tH} px  (${cmW} × ${cmH} cm bei $([Math]::Round($dpi, 0)) dpi)"
 
-        # Aspect distortion check
         $targetAspect = [double]$tW / [double][Math]::Max(1, $tH)
-        $diffPct = [Math]::Abs(($targetAspect - $aspect) / $aspect) * 100.0
+        $diffPct = [Math]::Abs(($targetAspect - $script:CurAspect) / $script:CurAspect) * 100.0
         if ($diffPct -gt 1.5) {
-            $propH = [Math]::Round($tW / $aspect, 0)
+            $propH = [Math]::Round($tW / $script:CurAspect, 0)
             $propCmH = [Math]::Round($propH * 2.54 / $dpi, 1)
             $txtAspectWarn.Text = "⚠ Seitenverhältnis weicht um $([Math]::Round($diffPct, 1)) % vom Original ab (Bild wird gestreckt/gestaucht). Proportional zu ${cmW} cm Breite wären ${propCmH} cm Höhe."
             $txtAspectWarn.Visibility = 'Visible'
@@ -271,26 +367,24 @@ function Show-ScaleXcfDialog {
             $txtAspectWarn.Visibility = 'Collapsed'
         }
 
-        # Auto-select best interpolation unless user explicitly picked one
-        $scaleX = [double]$tW / [double][Math]::Max(1, $OrigWidth)
-        $scaleY = [double]$tH / [double][Math]::Max(1, $OrigHeight)
+        $scaleX = [double]$tW / [double][Math]::Max(1, $script:CurOrigW)
+        $scaleY = [double]$tH / [double][Math]::Max(1, $script:CurOrigH)
         $maxScale = [Math]::Max($scaleX, $scaleY)
         $minScale = [Math]::Min($scaleX, $scaleY)
-        $pixMult = ([double]$tW * [double]$tH) / ([double][Math]::Max(1, $OrigWidth) * [double][Math]::Max(1, $OrigHeight))
+        $pixMult = ([double]$tW * [double]$tH) / ([double][Math]::Max(1, $script:CurOrigW) * [double][Math]::Max(1, $script:CurOrigH))
 
         if (-not $script:UserPickedInterp) {
             $script:SuppressEvents = $true
             if ($maxScale -lt 0.99) {
-                $cmbInterp.SelectedIndex = 1 # LoHalo for downscale
+                $cmbInterp.SelectedIndex = 1 # LoHalo
             } else {
-                $cmbInterp.SelectedIndex = 0 # NoHalo for upscale
+                $cmbInterp.SelectedIndex = 0 # NoHalo
             }
             $script:SuppressEvents = $false
         }
 
-        # Effective original DPI on target physical print size
-        $effDpiX = $OrigWidth / ([double]$tW / $dpi)
-        $effDpiY = $OrigHeight / ([double]$tH / $dpi)
+        $effDpiX = $script:CurOrigW / ([double]$tW / $dpi)
+        $effDpiY = $script:CurOrigH / ([double]$tH / $dpi)
         $effDpi = [int][Math]::Round([Math]::Min($effDpiX, $effDpiY), 0)
         $facTxt = ('{0:N2}×' -f $maxScale)
         $pixTxt = ('{0:N1}×' -f $pixMult)
@@ -329,26 +423,65 @@ function Show-ScaleXcfDialog {
             $boxQuality.BorderBrush = $bc.ConvertFromString('#FCA5A5')
             $txtQualityTitle.Foreground = $bc.ConvertFromString('#991B1B')
             $txtQualityTitle.Text = "❗ Eher keine gute Idee (${facTxt} vergrößert · nur ~${effDpi} echte dpi · ${pixTxt} Pixel!)"
-            $txtQualityDetail.Text = "Technisch machbar, wird aber sichtbar grobpixelig/matschig und bläht die XCF-Datei gewaltig auf. Besser: Original mit höherer Scanner-Auflösung (600–1200 dpi) neu einscannen, ein kleineres Druckformat wählen oder bei Wandbildern auf 150 dpi reduzieren."
+            $txtQualityDetail.Text = "Technisch machbar, wird aber sichtbar grobpixelig/matschig und bläht die Datei gewaltig auf. Besser: Original mit höherer Scanner-Auflösung (600–1200 dpi) neu einscannen, ein kleineres Druckformat wählen oder bei Wandbildern auf 150 dpi reduzieren."
         }
     }
 
-    # Initialize width/height to current size in cm @ 300 dpi
-    $script:SuppressEvents = $true
-    $txtDpi.Text = ([Math]::Round($safeDpi, 0)).ToString('0')
-    $txtWidth.Text  = & $fmtNum (& $fromPx $OrigWidth 'cm' $safeDpi) 'cm'
-    $txtHeight.Text = & $fmtNum (& $fromPx $OrigHeight 'cm' $safeDpi) 'cm'
-    $script:SuppressEvents = $false
-    & $updateCalc
+    $applyLoadedFileToUi = {
+        $script:SuppressEvents = $true
+        $txtFileName.Text = [System.IO.Path]::GetFileName($script:CurPath)
+        $txtFileName.ToolTip = $script:CurPath
+        $cmW300 = [Math]::Round($script:CurOrigW * 2.54 / 300.0, 1)
+        $cmH300 = [Math]::Round($script:CurOrigH * 2.54 / 300.0, 1)
+        $txtOrigInfo.Text = "Ist: $($script:CurOrigW) × $($script:CurOrigH) px · $($script:CurOrigDpi) dpi · $($script:CurPrecText)  |  Bei 300 dpi: ${cmW300} × ${cmH300} cm"
+
+        $cmbPreset.SelectedIndex = 0
+        $cmbUnit.SelectedIndex = 0
+        $script:LastUnit = 'cm'
+        $script:UserPickedInterp = $false
+
+        $initDpi = if ($script:CurOrigDpi -ge 10) { $script:CurOrigDpi } else { 300.0 }
+        $txtDpi.Text = ([Math]::Round($initDpi, 0)).ToString('0')
+        $txtWidth.Text  = & $fmtNum (& $fromPx $script:CurOrigW 'cm' $initDpi) 'cm'
+        $txtHeight.Text = & $fmtNum (& $fromPx $script:CurOrigH 'cm' $initDpi) 'cm'
+
+        # Enable XCF overwrite only when source is XCF; default to direct PNG export
+        $radOverwrite.IsEnabled = $script:CurIsXcf
+        if (-not $script:CurIsXcf) {
+            $radExportDirect.IsChecked = $true
+        }
+        $script:SuppressEvents = $false
+        & $updateCalc
+    }
+
+    & $applyLoadedFileToUi
 
     # Events
+    $btnPickFile.add_Click({
+        $picked = Show-ScaleFilePicker -InitialDirectory (Split-Path -Parent $script:CurPath)
+        if (-not $picked) { return }
+        try {
+            $meta = Get-ScaleImageMeta -Path $picked
+            $script:CurPath     = $meta.Path
+            $script:CurOrigW    = $meta.Width
+            $script:CurOrigH    = $meta.Height
+            $script:CurOrigDpi  = $meta.Dpi
+            $script:CurPrecText = $meta.PrecisionText
+            $script:CurAspect   = [double]$meta.Width / [double][Math]::Max(1, $meta.Height)
+            $script:CurIsXcf    = $meta.IsXcf
+            & $applyLoadedFileToUi
+        } catch {
+            [System.Windows.MessageBox]::Show("Datei konnte nicht geladen werden:`n$($_.Exception.Message)", 'Skalieren', 'OK', 'Warning') | Out-Null
+        }
+    })
+
     $txtWidth.add_TextChanged({
         if ($script:SuppressEvents) { return }
         if ($chkLockAspect.IsChecked -eq $true) {
             $wVal = & $parseNum $txtWidth.Text
             if ($wVal -gt 0) {
                 $script:SuppressEvents = $true
-                $txtHeight.Text = & $fmtNum ($wVal / $aspect) (& $getUnit)
+                $txtHeight.Text = & $fmtNum ($wVal / $script:CurAspect) (& $getUnit)
                 $script:SuppressEvents = $false
             }
         }
@@ -361,7 +494,7 @@ function Show-ScaleXcfDialog {
             $hVal = & $parseNum $txtHeight.Text
             if ($hVal -gt 0) {
                 $script:SuppressEvents = $true
-                $txtWidth.Text = & $fmtNum ($hVal * $aspect) (& $getUnit)
+                $txtWidth.Text = & $fmtNum ($hVal * $script:CurAspect) (& $getUnit)
                 $script:SuppressEvents = $false
             }
         }
@@ -397,6 +530,11 @@ function Show-ScaleXcfDialog {
         $script:UserPickedInterp = $true
     })
 
+    $cmbExportFmt.add_SelectionChanged({
+        if ($script:SuppressEvents) { return }
+        $radExportDirect.IsChecked = $true
+    })
+
     $cmbPreset.add_SelectionChanged({
         if ($script:SuppressEvents) { return }
         $pr = $cmbPreset.SelectedItem.Tag
@@ -413,24 +551,22 @@ function Show-ScaleXcfDialog {
         $pw = [double]$pr.W
         $ph = [double]$pr.H
         if ($targetUnit -eq 'px' -and $pw -eq $ph) {
-            # Long-side preset (e.g. 2048 px)
-            if ($OrigWidth -ge $OrigHeight) {
+            if ($script:CurOrigW -ge $script:CurOrigH) {
                 $txtWidth.Text  = & $fmtNum $pw 'px'
-                $txtHeight.Text = & $fmtNum ($pw / $aspect) 'px'
+                $txtHeight.Text = & $fmtNum ($pw / $script:CurAspect) 'px'
             } else {
                 $txtHeight.Text = & $fmtNum $ph 'px'
-                $txtWidth.Text  = & $fmtNum ($ph * $aspect) 'px'
+                $txtWidth.Text  = & $fmtNum ($ph * $script:CurAspect) 'px'
             }
         } else {
-            # Match orientation to original when aspect is locked
             if ($chkLockAspect.IsChecked -eq $true) {
-                $origLandscape = ($OrigWidth -gt $OrigHeight)
+                $origLandscape = ($script:CurOrigW -gt $script:CurOrigH)
                 $presetLandscape = ($pw -gt $ph)
                 if ($origLandscape -ne $presetLandscape) {
                     $tmp = $pw; $pw = $ph; $ph = $tmp
                 }
                 $txtWidth.Text  = & $fmtNum $pw $targetUnit
-                $txtHeight.Text = & $fmtNum ($pw / $aspect) $targetUnit
+                $txtHeight.Text = & $fmtNum ($pw / $script:CurAspect) $targetUnit
             } else {
                 $txtWidth.Text  = & $fmtNum $pw $targetUnit
                 $txtHeight.Text = & $fmtNum $ph $targetUnit
@@ -456,13 +592,21 @@ function Show-ScaleXcfDialog {
         $cmH = [Math]::Round($tH * 2.54 / $dpi, 0)
         $suffix = if ($unit -eq 'px') { "_${tW}x${tH}px" } else { "_${cmW}x${cmH}cm_$([Math]::Round($dpi, 0))dpi" }
 
+        $outMode = if ($radExportDirect.IsChecked -eq $true) { 'export' }
+                   elseif ($radOverwrite.IsChecked -eq $true -and $script:CurIsXcf) { 'xcf_overwrite' }
+                   else { 'xcf_copy' }
+        $expFmt = if ($cmbExportFmt.SelectedItem -and $cmbExportFmt.SelectedItem.Tag) { [string]$cmbExportFmt.SelectedItem.Tag } else { 'png' }
+
         $script:ResultObj = @{
-            TargetWidth   = [int]$tW
-            TargetHeight  = [int]$tH
-            TargetDpi     = [double]$dpi
-            Interpolation = $interp
-            SaveAsCopy    = ($radSaveCopy.IsChecked -eq $true)
-            CopySuffix    = $suffix
+            SourcePath     = $script:CurPath
+            TargetWidth    = [int]$tW
+            TargetHeight   = [int]$tH
+            TargetDpi      = [double]$dpi
+            Interpolation  = $interp
+            OutputMode     = $outMode
+            ExportFormat   = $expFmt
+            CopySuffix     = $suffix
+            OpenInExplorer = ($chkOpenExplorer.IsChecked -eq $true)
         }
         $win.DialogResult = $true
         $win.Close()
