@@ -620,7 +620,26 @@ function Move-DirectoryToArchive {
         Send-Log "$BatchPrefix Erfolgreich ausgelagert: $source -> $target" 'ok'
     } catch {
         if (-not $active -and [System.IO.Directory]::Exists($target)) {
-            try { Write-Metadata -TargetPath $target -SourcePath $source -Status 'Error' -CreatedUtc $createdUtc } catch {}
+            $sourceSafe = $false
+            try {
+                if ([System.IO.Directory]::Exists($source) -and -not [System.IO.Directory]::Exists($backup)) {
+                    $sAttr = [System.IO.File]::GetAttributes($source)
+                    if (($sAttr -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) {
+                        $sourceSafe = $true
+                    }
+                }
+            } catch {}
+
+            if ($sourceSafe) {
+                try {
+                    Remove-Item -LiteralPath $target -Recurse -Force
+                    Send-Log "$BatchPrefix Rollback: Verwaistes Zielarchiv auf großer Platte wieder entfernt (Original auf C: intakt): $target" 'warn'
+                } catch {
+                    try { Write-Metadata -TargetPath $target -SourcePath $source -Status 'Error' -CreatedUtc $createdUtc } catch {}
+                }
+            } else {
+                try { Write-Metadata -TargetPath $target -SourcePath $source -Status 'Error' -CreatedUtc $createdUtc } catch {}
+            }
         }
         throw
     }
@@ -838,6 +857,30 @@ function Get-ArchivePayloadInfo {
     return @{ PayloadFiles = $payloadFiles; SubDirs = $subDirs }
 }
 
+function Test-JunctionMatchesArchive {
+    param([string]$SourcePath, [string]$ArchivePath)
+    if ([string]::IsNullOrWhiteSpace($SourcePath) -or [string]::IsNullOrWhiteSpace($ArchivePath)) {
+        return @{ IsOk = $false; Label = '❗ Fehler'; Reason = 'Quell- oder Zielpfad leer.' }
+    }
+    if (-not [System.IO.Directory]::Exists($SourcePath)) {
+        return @{ IsOk = $false; Label = '❗ Fehler'; Reason = "Originalpfad auf C: existiert nicht mehr (ggf. verschoben oder umbenannt)." }
+    }
+    try {
+        $attr = [System.IO.File]::GetAttributes($SourcePath)
+        if (($attr -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) {
+            return @{ IsOk = $false; Label = '❗ Fehler'; Reason = 'Am Originalpfad liegt ein normaler Ordner (keine Junction).' }
+        }
+        Initialize-NativeJunctionSupport
+        $jTgt = [Datengrab.Reparse]::GetMountPointTarget($SourcePath)
+        if ($jTgt -and (Test-PathEqual $jTgt $ArchivePath)) {
+            return @{ IsOk = $true; Label = '✓ OK'; Reason = 'Junction auf C: verweist exakt auf diesen Archivordner.' }
+        }
+        return @{ IsOk = $false; Label = '❗ Fehler'; Reason = "Junction zeigt auf ein anderes Ziel: $jTgt" }
+    } catch {
+        return @{ IsOk = $false; Label = '❗ Fehler'; Reason = "Junction konnte nicht geprüft werden: $($_.Exception.Message)" }
+    }
+}
+
 function Build-ArchiveDetails {
     param(
         [string]$DisplayName,
@@ -888,6 +931,13 @@ function Build-ArchiveDetails {
                 action  = 'BatchRestore'
                 style   = 'accent'
                 confirm = "Diesen Ordner auf die schnelle Platte zurückholen?`n$SourcePath"
+            })
+        } elseif (-not $srcExists) {
+            $items.Add(@{
+                label   = 'Junction-Prüfung'
+                value   = 'Originalpfad fehlt auf C:'
+                tone    = 'danger'
+                explain = 'Der in .junction.ini hinterlegte Originalpfad existiert auf C: nicht mehr (z. B. Projektordner umbenannt oder in einen anderen Unterordner verschoben). Bitte prüfen, bevor auf E: etwas gelöscht wird!'
             })
         } elseif ($srcExists -and -not $srcIsJunction) {
             $pInfo = Get-ArchivePayloadInfo -ArchiveDir $ArchivePath
@@ -1149,11 +1199,14 @@ function Show-Overview {
                     }
 
                     $name = [System.IO.Path]::GetFileName($cur)
+                    $jCheck = Test-JunctionMatchesArchive -SourcePath $cur -ArchivePath $jTarget
+                    if (-not $jCheck.IsOk) { $rowTone = 'warn' }
                     $details = Build-ArchiveDetails -DisplayName $name -SourcePath $cur -ArchivePath $jTarget -Status $statusRaw -CreatedUtc $createdUtc -TargetExists $tgtExists -HasMetadata $hasMeta
                     $rows.Add(@{
                         Path      = $cur
                         Name      = $name
                         Status    = $statusLabel
+                        Junction  = $jCheck.Label
                         Bytes     = $bytes
                         SizeText  = if ($tgtExists) { Format-Bytes $bytes } else { '—' }
                         FileCount = if ($tgtExists) { [string]$fileCnt } else { '—' }
@@ -1191,17 +1244,20 @@ function Show-Overview {
                         $activeCount++
                         $totalArchivedBytes += $sz.Bytes
                     }
+                    $jCheck = Test-JunctionMatchesArchive -SourcePath $srcPath -ArchivePath $dir.FullName
                     $details = Build-ArchiveDetails -DisplayName $name -SourcePath $srcPath -ArchivePath $dir.FullName -Status $status -CreatedUtc $createdUtc -TargetExists $true -HasMetadata $true
+                    $rowTone = if ($status -eq 'Active' -and $jCheck.IsOk) { 'junction' } elseif ($status -eq 'Error' -or -not $jCheck.IsOk) { 'warn' } else { '' }
                     $rows.Add(@{
                         Path      = $srcPath
                         Name      = $name
                         Status    = if ($status -eq 'Active') { '🔗 Active' } else { $status }
+                        Junction  = $jCheck.Label
                         Bytes     = [long]$sz.Bytes
                         SizeText  = Format-Bytes $sz.Bytes
                         FileCount = [string]$sz.Files
                         FileNum   = [int]$sz.Files
                         Archive   = $dir.FullName
-                        _rowTone  = if ($status -eq 'Active') { 'junction' } elseif ($status -eq 'Error') { 'warn' } else { '' }
+                        _rowTone  = $rowTone
                         _checked  = $false
                         _details  = $details
                     })
@@ -1238,8 +1294,9 @@ function Show-Overview {
     })
 
     $cols = @(
-        @{ field = 'Name';      header = 'Projektordner'; width = 185 }
-        @{ field = 'Status';    header = 'Status';        width = 105 }
+        @{ field = 'Name';      header = 'Projektordner'; width = 180 }
+        @{ field = 'Status';    header = 'Status';        width = 95 }
+        @{ field = 'Junction';  header = 'Junction';      width = 85 }
         @{ field = 'SizeText';  header = 'Größe';         width = 90;  sortField = 'Bytes' }
         @{ field = 'FileCount'; header = 'Dateien';       width = 70;  sortField = 'FileNum' }
         @{ field = 'Path';      header = 'Originalpfad';  width = 0 }
