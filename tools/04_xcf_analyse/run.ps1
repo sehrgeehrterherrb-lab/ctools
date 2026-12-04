@@ -550,25 +550,16 @@ function Build-AnalyzedRow {
         '✓ OK'
     }
 
-    # --- Kompakte Einzeldatei-Aktionen (max. 4 Buttons für 2×2-Raster rechts) ---
+    # --- Kompakte Einzeldatei-Aktionen (immer 4 Buttons für symmetrisches 2×2-Raster rechts) ---
     $actions = New-Object 'System.Collections.Generic.List[object]'
     $actions.Add(@{ label = 'In GIMP öffnen';     type   = 'openFile' })
     $actions.Add(@{ label = 'Im Explorer zeigen'; action = 'OpenExportFolder' })
     $actions.Add(@{ label = 'Skalieren';          action = 'ScaleXcfDialog'; style = 'accent' })
-
-    if ($Info.IsGz -and -not $Info.LayersInspected) {
-        $actions.Add(@{
-            label  = 'Tiefenanalyse'
-            action = 'DeepInspectGz'
-            style  = 'primary'
-        })
-    } elseif ((-not $Info.IsGz) -and (-not $Info.EmptyLayersChecked)) {
-        $actions.Add(@{
-            label  = 'Tiefenanalyse'
-            action = 'AnalyzeSelected'
-            style  = 'primary'
-        })
-    }
+    $actions.Add(@{
+        label  = 'Tiefenanalyse'
+        action = $(if ($Info.IsGz) { 'DeepInspectGz' } else { 'AnalyzeSelected' })
+        style  = 'primary'
+    })
 
     $layersCol = if ($Info.LayersInspected) {
         $parts = @("$($Info.LayerCount)")
