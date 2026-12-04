@@ -486,7 +486,7 @@ $script:UpdateRunner = $null
                                 <TextBlock x:Name="TxtDetailTitle" Text="" FontSize="12.5" FontWeight="SemiBold" Foreground="#0F172A"
                                            TextTrimming="CharacterEllipsis" Margin="0,0,0,6"/>
                                 <StackPanel x:Name="DetailItemsPanel" Orientation="Vertical"/>
-                                <WrapPanel x:Name="DetailActionsPanel" Orientation="Horizontal" Margin="0,6,0,0"/>
+                                <UniformGrid x:Name="DetailActionsPanel" Columns="2" Margin="0,6,0,0"/>
                             </StackPanel>
                         </Border>
                         <Border x:Name="SelectedFolderCard" Visibility="Collapsed" Margin="0,0,0,10"
@@ -3066,11 +3066,15 @@ function Render-RowDetailCard {
     }
 
     if ($det.PSObject.Properties['actions']) {
-        foreach ($act in @($det.actions)) {
+        $actList = @($det.actions)
+        $detailActionsPanel.Columns = if ($actList.Count -le 1) { 1 } else { 2 }
+        foreach ($act in $actList) {
             $b = New-Object System.Windows.Controls.Button
             $b.Content = [string]$act.label
             $b.Style = $window.FindResource('HeaderBtn')
-            $b.Margin = New-Object System.Windows.Thickness(0, 2, 6, 2)
+            $b.HorizontalAlignment = 'Stretch'
+            $b.HorizontalContentAlignment = 'Center'
+            $b.Margin = New-Object System.Windows.Thickness(2, 2, 2, 2)
             $st = if ($act.PSObject.Properties['style']) { [string]$act.style } else { 'default' }
             switch ($st) {
                 'primary' { $b.Background = $bc.ConvertFromString('#2563EB'); $b.Foreground = $bc.ConvertFromString('#FFFFFF'); $b.BorderBrush = $bc.ConvertFromString('#1D4ED8') }
