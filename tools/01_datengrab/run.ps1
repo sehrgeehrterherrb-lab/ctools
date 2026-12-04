@@ -398,6 +398,8 @@ function Copy-TreeContents {
     $fileTotal = $Manifest.Files.Count
     $fileIdx = 0
     $buffer = New-Object byte[] (4 * 1024 * 1024) # 4 MB Puffer für höheren Durchsatz
+    $emptyBytes = New-Object byte[] 0
+    $sourceHashes = @{}
     $lastPct = -1
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
 
@@ -412,11 +414,13 @@ function Copy-TreeContents {
         Send-Progress $pctStart "$BatchPrefix$Label – Datei $fileIdx/$fileTotal`: $($file.RelativePath)"
         Send-Log "$BatchPrefix[$fileIdx/$fileTotal] Kopiere $($file.RelativePath) ($(Format-Bytes $file.Length))" 'info'
 
-        $inStream = $null; $outStream = $null
+        $inStream = $null; $outStream = $null; $sha = $null
         try {
+            $sha = [System.Security.Cryptography.SHA256]::Create()
             $inStream = [System.IO.File]::Open($src, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
             $outStream = [System.IO.File]::Open($dst, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
             while (($read = $inStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                [void]$sha.TransformBlock($buffer, 0, $read, $null, 0)
                 $outStream.Write($buffer, 0, $read)
                 $copied += [long]$read
                 $pct = [int][Math]::Min(100, [Math]::Round(($copied * 100.0) / $total))
@@ -426,7 +430,14 @@ function Copy-TreeContents {
                 }
             }
             $outStream.Flush()
+            [void]$sha.TransformFinalBlock($emptyBytes, 0, 0)
+            $sourceHashes[$file.RelativePath] = @{
+                Hash             = ([System.BitConverter]::ToString($sha.Hash) -replace '-', '')
+                Length           = [long]$file.Length
+                LastWriteTimeUtc = $file.LastWriteTimeUtc
+            }
         } finally {
+            if ($null -ne $sha) { $sha.Dispose() }
             if ($null -ne $outStream) { $outStream.Dispose() }
             if ($null -ne $inStream) { $inStream.Dispose() }
         }
@@ -449,6 +460,7 @@ function Copy-TreeContents {
     $sec = [Math]::Max(0.1, $sw.Elapsed.TotalSeconds)
     $mbps = [Math]::Round(($copied / 1MB) / $sec, 1)
     Send-Log "$BatchPrefix Kopieren fertig: $fileTotal Dateien, $(Format-Bytes $copied) in $([Math]::Round($sec, 1)) s ($mbps MB/s)" 'ok'
+    return $sourceHashes
 }
 
 function Assert-TreesEqual {
@@ -457,7 +469,8 @@ function Assert-TreesEqual {
         [string]$RightRoot,
         [string]$Label = 'Prüfe SHA-256',
         [switch]$ExcludeLeftRootMetadata,
-        [string]$BatchPrefix = ''
+        [string]$BatchPrefix = '',
+        [hashtable]$ExpectedLeftHashes = $null
     )
     $left = Get-TreeManifest -Root $LeftRoot -ExcludeRootMetadata:$ExcludeLeftRootMetadata
     $right = Get-TreeManifest -Root $RightRoot -ExcludeRootMetadata
@@ -480,7 +493,16 @@ function Assert-TreesEqual {
         $fileIdx++
         $pctStart = [int][Math]::Min(100, [Math]::Round(($checked * 100.0) / $total))
         Send-Progress $pctStart "$BatchPrefix$Label – Datei $fileIdx/$fileTotal`: $($f.RelativePath)"
-        $h1 = (Get-FileHash -LiteralPath (Join-Path $LeftRoot $f.RelativePath) -Algorithm SHA256).Hash
+        $h1 = $null
+        if ($null -ne $ExpectedLeftHashes -and $ExpectedLeftHashes.ContainsKey($f.RelativePath)) {
+            $cached = $ExpectedLeftHashes[$f.RelativePath]
+            if ([long]$f.Length -eq [long]$cached.Length -and $f.LastWriteTimeUtc -eq $cached.LastWriteTimeUtc) {
+                $h1 = $cached.Hash
+            }
+        }
+        if (-not $h1) {
+            $h1 = (Get-FileHash -LiteralPath (Join-Path $LeftRoot $f.RelativePath) -Algorithm SHA256).Hash
+        }
         $h2 = (Get-FileHash -LiteralPath (Join-Path $RightRoot $f.RelativePath) -Algorithm SHA256).Hash
         if ($h1 -ne $h2) { throw "SHA-256-Prüfung fehlgeschlagen: $($f.RelativePath)" }
         $checked += [long]$f.Length
@@ -568,14 +590,14 @@ function Move-DirectoryToArchive {
 
     try {
         Write-Metadata -TargetPath $target -SourcePath $source -Status 'Preparing' -CreatedUtc $createdUtc
-        Copy-TreeContents -FromRoot $source -ToRoot $target -Manifest $manifest -Label 'Kopiere ins Archiv' -BatchPrefix $BatchPrefix
+        $copiedHashes = Copy-TreeContents -FromRoot $source -ToRoot $target -Manifest $manifest -Label 'Kopiere ins Archiv' -BatchPrefix $BatchPrefix
         Write-Metadata -TargetPath $target -SourcePath $source -Status 'Copied' -CreatedUtc $createdUtc
 
         # Original erst umbenennen (Sperre gegen Änderungen), dann 1x vollständig per SHA-256 verifizieren
         Send-Progress -1 "$BatchPrefix Bereite SHA-256-Prüfung & Junction vor…"
         [System.IO.Directory]::Move($source, $backup)
         try {
-            Assert-TreesEqual -LeftRoot $backup -RightRoot $target -Label 'Prüfe SHA-256' -BatchPrefix $BatchPrefix
+            Assert-TreesEqual -LeftRoot $backup -RightRoot $target -Label 'Prüfe SHA-256' -BatchPrefix $BatchPrefix -ExpectedLeftHashes $copiedHashes
             [Datengrab.Reparse]::CreateJunction($source, $target)
             $linkCreated = $true
             $actual = [Datengrab.Reparse]::GetMountPointTarget($source)
@@ -639,8 +661,8 @@ function Restore-DirectoryFromArchive {
     try {
         Write-Metadata -TargetPath $target -SourcePath $source -Status 'Restoring' -CreatedUtc $createdUtc
         [void][System.IO.Directory]::CreateDirectory($staging)
-        Copy-TreeContents -FromRoot $target -ToRoot $staging -Manifest $manifest -Label 'Kopiere zurück' -BatchPrefix $BatchPrefix
-        Assert-TreesEqual -LeftRoot $target -RightRoot $staging -Label 'Prüfe Rückkopie (SHA-256)' -ExcludeLeftRootMetadata -BatchPrefix $BatchPrefix
+        $copiedHashes = Copy-TreeContents -FromRoot $target -ToRoot $staging -Manifest $manifest -Label 'Kopiere zurück' -BatchPrefix $BatchPrefix
+        Assert-TreesEqual -LeftRoot $target -RightRoot $staging -Label 'Prüfe Rückkopie (SHA-256)' -ExcludeLeftRootMetadata -BatchPrefix $BatchPrefix -ExpectedLeftHashes $copiedHashes
 
         [Datengrab.Reparse]::DeleteJunction($source)
         try {
