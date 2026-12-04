@@ -3088,6 +3088,16 @@ function Render-RowDetailCard {
                         Start-Process -FilePath ([string]$s.Tag)
                     }
                 })
+            } elseif ($act.PSObject.Properties['type'] -and $act.type -eq 'openFolder') {
+                $targetDir = if ($act.PSObject.Properties['path'] -and $act.path) { [string]$act.path } else { $RowPath }
+                $b.Tag = $targetDir
+                $b.ToolTip = $targetDir
+                $b.add_Click({
+                    param($s, $e)
+                    if ($s.Tag -and [System.IO.Directory]::Exists([string]$s.Tag)) {
+                        Start-Process -FilePath 'explorer.exe' -ArgumentList ([string]$s.Tag)
+                    }
+                })
             } elseif ($act.PSObject.Properties['action'] -and $act.action) {
                 $b.Tag = [pscustomobject]@{
                     Tool    = $script:ActiveTool

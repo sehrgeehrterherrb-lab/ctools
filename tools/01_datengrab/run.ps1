@@ -972,6 +972,15 @@ function Build-ArchiveDetails {
         if ($ArchivePath) { $items.Add(@{ label = 'Zielpfad'; value = $ArchivePath; tone = 'normal' }) }
     }
 
+    if (-not [string]::IsNullOrWhiteSpace($ArchivePath) -and [System.IO.Directory]::Exists($ArchivePath)) {
+        $actions.Add(@{
+            label = 'Auslagerungsort öffnen'
+            type  = 'openFolder'
+            path  = $ArchivePath
+            style = 'default'
+        })
+    }
+
     return @{
         title   = if ($DisplayName) { $DisplayName } else { $SourcePath }
         items   = $items.ToArray()
