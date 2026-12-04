@@ -2343,12 +2343,8 @@ function Initialize-FolderTree {
     try {
         $folderTree.Items.Clear()
 
-        # Schnellzugriff: Benutzer-spezifischer Projekt-Stamm
-        $quickRoot = if ($env:USERNAME -ieq 'carme') {
-            'C:\Users\carme\Desktop\Bildbearbeitung'
-        } else {
-            'C:\Test\ctools_quelle'
-        }
+        # Schnellzugriff: Projekt-Stamm
+        $quickRoot = 'C:\Users\carme\Desktop\Bildbearbeitung'
         if ([System.IO.Directory]::Exists($quickRoot)) {
             $qNode = New-FolderTreeNode -Path $quickRoot -DisplayName ([System.IO.Path]::GetFileName($quickRoot)) -IsQuickAccess
             [void]$folderTree.Items.Add($qNode)

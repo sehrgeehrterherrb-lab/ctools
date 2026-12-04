@@ -24,10 +24,10 @@ Modulare, schlanke Windows-Tool-Sammlung (PowerShell 5.1 + WPF) für Grafik-, Vi
 - **Warnpflicht im Hauptprojekt:** Wenn der Benutzer hier im Hauptprojekt Änderungen an einem als `[EIGENES UNTERPROJEKT]` markierten Modul anfragt, **vor jeder Bearbeitung ausdrücklich warnen** und nachfragen, ob die Änderung wirklich hier oder besser im eigenen Unterprojekt erfolgen soll.
 - **Abgleich über Git (kein Extra-Protokoll):** Alle Unterprojekte liegen im selben Git-Repo (`origin/main`). Bei Bedarf zeigt `git log -n 5 --oneline <ordner>` sofort den aktuellen Stand.
 
-## Benutzerkonten (derselbe PC)
-In `tools/01_datengrab/run.ps1` sind Produktiv- und Testpfade über `$env:USERNAME` getrennt:
-- **`carme` (Produktiv):** `C:\Users\carme\Desktop\Bildbearbeitung` → `E:\video2`
-- **`sehrg` (Test):** `C:\Test\ctools_quelle` → `E:\ctools_test_archiv`
+## Projektpfade (Datengrab & Schnellzugriff)
+Alle Benutzerkonten auf dem PC (`carme`, `sehrg`) nutzen dieselben Produktivpfade:
+- **Projekt-Stamm (`$SourceRoot`):** `C:\Users\carme\Desktop\Bildbearbeitung`
+- **Archiv-Ziel (`$TargetRoot`):** `E:\video2`
 
 ## Neues Modul als eigenes Unterprojekt anlegen
 1. Neuen Ordner anlegen, z. B. `tools/05_mein_tool/`.
