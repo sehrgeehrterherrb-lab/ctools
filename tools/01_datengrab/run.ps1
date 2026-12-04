@@ -648,21 +648,35 @@ function Move-DirectoryToArchive {
 function Restore-DirectoryFromArchive {
     param([string]$Path, [string]$BatchPrefix = '')
     $source = Normalize-Path $Path
-    $target = Get-TargetPathForSource $source
 
     if ($script:RestrictToProject -and -not (Test-IsDescendantPath $source $SourceRoot)) {
         throw "Junction liegt außerhalb von '$SourceRoot':`n$source`n`nTipp: Entferne im Ribbon den Haken bei 'Nur Projektordner (Schutz)', um sie wiederherzustellen."
     }
+    if (-not [System.IO.Directory]::Exists($source)) { throw "Junction existiert nicht: $source" }
+    $srcAttr = [System.IO.File]::GetAttributes($source)
+    if (($srcAttr -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) {
+        throw "Ordner ist keine Junction (kann nicht wiederhergestellt werden): $source"
+    }
+
+    # Umbenennungssicher: tatsächliches Ziel direkt aus der NTFS-Junction lesen statt aus Pfad-Hash zu raten
+    $actualRaw = [Datengrab.Reparse]::GetMountPointTarget($source)
+    if ([string]::IsNullOrWhiteSpace($actualRaw)) { throw "Junction-Ziel konnte nicht gelesen werden: $source" }
+    $target = Normalize-Path $actualRaw
+
+    if (-not (Test-IsDescendantPath $target $TargetRoot)) {
+        throw "Sicherheitsabbruch: Junction zeigt außerhalb des Datengrabs ('$TargetRoot'): $target"
+    }
     if (-not [System.IO.Directory]::Exists($target)) { throw "Archivziel fehlt: $target" }
     $meta = Read-Metadata $target
-    if (-not (Test-PathEqual $meta['SourcePath'] $source) -or -not (Test-PathEqual $meta['TargetPath'] $target)) {
-        throw "Metadaten passen nicht zu '$source'."
+    if (-not (Test-PathEqual $meta['TargetPath'] $target)) {
+        throw "Metadaten TargetPath ('$($meta['TargetPath'])') passt nicht zum Archivordner '$target'."
     }
     if ($meta['Status'] -notin @('Active', 'Restoring')) {
         throw "Archivstatus ist '$($meta['Status'])' statt 'Active'."
     }
-    $actual = [Datengrab.Reparse]::GetMountPointTarget($source)
-    if (-not (Test-PathEqual $actual $target)) { throw "Junction zeigt auf '$actual' statt '$target'." }
+    if (-not (Test-PathEqual $meta['SourcePath'] $source)) {
+        Send-Log "$BatchPrefix Hinweis: Ordner wurde verschoben/umbenannt (alt: '$($meta['SourcePath'])' -> neu: '$source') – stelle am aktuellen Ort wieder her." 'info'
+    }
 
     $manifest = Get-TreeManifest -Root $target -ExcludeRootMetadata
     Test-DriveFreeSpace -TargetPath $SourceRoot -RequiredBytes $manifest.TotalBytes
@@ -1084,6 +1098,82 @@ function Cleanup-EmptyErrorArchive {
     Send-Log "Leeren Archiv-Rest bereinigt (nur .junction.ini, 0 Nutzdaten): $normArch" 'ok'
 }
 
+function Repair-JunctionMetadataInRoot {
+    param([string]$RootDir = $SourceRoot)
+    Initialize-NativeJunctionSupport
+    $scanRoot = Normalize-Path $RootDir
+    $targetRootNorm = Normalize-Path $TargetRoot
+    if (-not [System.IO.Directory]::Exists($scanRoot)) {
+        throw "Projektstamm nicht gefunden: $scanRoot"
+    }
+
+    Send-Progress -1 "Durchsuche '$scanRoot' rekursiv nach Junctions…"
+    $queue = New-Object 'System.Collections.Generic.Queue[string]'
+    $queue.Enqueue($scanRoot)
+
+    [int]$scannedDirs = 0
+    [int]$foundJunctions = 0
+    [int]$updatedInis = 0
+    [int]$alreadyOk = 0
+    [int]$skippedForeign = 0
+
+    while ($queue.Count -gt 0) {
+        $cur = $queue.Dequeue()
+        $scannedDirs++
+        if (($scannedDirs % 50) -eq 0) {
+            Send-Progress -1 "Abgleich läuft… ($scannedDirs Ordner geprüft, $foundJunctions Junctions, $updatedInis aktualisiert)"
+        }
+        $isJ = $false
+        try {
+            $attr = [System.IO.File]::GetAttributes($cur)
+            $isJ = (($attr -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+        } catch { continue }
+
+        if ($isJ) {
+            $foundJunctions++
+            try {
+                $jTgtRaw = [Datengrab.Reparse]::GetMountPointTarget($cur)
+                if ([string]::IsNullOrWhiteSpace($jTgtRaw)) { $skippedForeign++; continue }
+                $jTgt = Normalize-Path $jTgtRaw
+                if (-not (Test-IsDescendantPath $jTgt $targetRootNorm)) { $skippedForeign++; continue }
+                $metaPath = Get-MetadataPath $jTgt
+                if (-not [System.IO.File]::Exists($metaPath)) { $skippedForeign++; continue }
+
+                $meta = Read-Metadata $jTgt
+                $oldSrc = [string]$meta['SourcePath']
+                $oldTgt = [string]$meta['TargetPath']
+                $st = if ($meta.ContainsKey('Status') -and $meta['Status']) { [string]$meta['Status'] } else { 'Active' }
+                $createdUtc = if ($meta.ContainsKey('CreatedUtc')) { [string]$meta['CreatedUtc'] } else { '' }
+
+                if (-not (Test-PathEqual $oldSrc $cur) -or -not (Test-PathEqual $oldTgt $jTgt)) {
+                    Write-Metadata -TargetPath $jTgt -SourcePath $cur -Status $st -CreatedUtc $createdUtc
+                    $updatedInis++
+                    Send-Log "INI aktualisiert ($jTgt): '$oldSrc' -> '$cur'" 'ok'
+                } else {
+                    $alreadyOk++
+                }
+            } catch {
+                Send-Log "Konnte Junction '$cur' nicht prüfen: $($_.Exception.Message)" 'warn'
+            }
+            continue
+        }
+
+        try {
+            $di = New-Object System.IO.DirectoryInfo($cur)
+            foreach ($sub in $di.EnumerateDirectories()) { $queue.Enqueue($sub.FullName) }
+        } catch {}
+    }
+
+    Send-Progress 100 "INI-Abgleich fertig: $foundJunctions Junctions geprüft, $updatedInis aktualisiert, $alreadyOk bereits aktuell."
+    return @{
+        ScannedDirs    = $scannedDirs
+        FoundJunctions = $foundJunctions
+        UpdatedInis    = $updatedInis
+        AlreadyOk      = $alreadyOk
+        SkippedForeign = $skippedForeign
+    }
+}
+
 function Show-Overview {
     param(
         [string]$WorkingDir,
@@ -1468,6 +1558,17 @@ try {
                 $rec = [bool]$ctx.params.overviewRecursive
             }
             Show-Overview -WorkingDir $workingDir -RecursiveCurrent:$rec
+        }
+        'RepairJunctionInis' {
+            $res = Repair-JunctionMetadataInRoot -RootDir $SourceRoot
+            $rec = $false
+            if ($ctx.params -and $ctx.params.PSObject.Properties['overviewRecursive']) {
+                $rec = [bool]$ctx.params.overviewRecursive
+            }
+            Show-Overview -WorkingDir $workingDir -RecursiveCurrent:$rec
+            $msg = "INI-Abgleich im Projektstamm abgeschlossen.`n`nGeprüfte Ordner: $($res.ScannedDirs)`nGefundene Junctions: $($res.FoundJunctions)`nAktualisierte .junction.ini: $($res.UpdatedInis)`nBereits aktuell: $($res.AlreadyOk)"
+            if ($res.SkippedForeign -gt 0) { $msg += "`nÜbersprungen (Fremdziel/ohne INI): $($res.SkippedForeign)" }
+            Send-Event @{ type = 'message'; level = 'info'; title = 'Datengrab – INI-Abgleich'; text = $msg }
         }
         'CleanupErrorArchive' {
             $items = @($ctx.selectedItems)

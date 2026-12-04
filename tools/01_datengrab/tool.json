@@ -27,6 +27,14 @@
           "id": "overviewRecursive",
           "label": "Aktueller Ordner (rekursiv)",
           "default": false
+        },
+        {
+          "type": "button",
+          "id": "btnRepairInis",
+          "label": "INIs abgleichen",
+          "action": "RepairJunctionInis",
+          "tooltip": "Sucht rekursiv im Projektstamm nach umbenannten/verschobenen Junctions und aktualisiert veraltete SourcePath-Einträge in .junction.ini",
+          "confirm": "Projektstamm rekursiv nach Junctions durchsuchen und veraltete .junction.ini-Pfade automatisch aktualisieren?"
         }
       ]
     },
