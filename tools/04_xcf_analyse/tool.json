@@ -3,6 +3,15 @@
   "title": "GIMP Werkstatt",
   "description": "Schnellanalyse für GIMP-3-Dateien (.xcf / .xcf.gz) auf 32-Bit, übergroße & komplett leere Ebenen, ungenügende Kompression, DPI & ★ print24 Maße – inkl. GIMP-Console-Reparatur & Multi-Export-Profilen.",
   "script": "run.ps1",
+  "settings": [
+    {
+      "id": "compressionRecommendMB",
+      "type": "number",
+      "label": "Kompressionsempfehlung ab (MB):",
+      "default": 150,
+      "hint": "RLE-komprimierte XCF-Dateien ab dieser Größe werden zur Komprimierung (.xcf.gz / zlib) empfohlen (Standard: 150 MB). Ab dem doppelten Wert erscheint eine deutliche Warnung."
+    }
+  ],
   "ribbon": [
     {
       "group": "Suche",

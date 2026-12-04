@@ -469,7 +469,11 @@ function Build-AnalyzedRow {
         })
     }
 
-    # 4. Kompression mit sinnvollem Größen-Schwellenwert (25 MB / 100 MB)
+    # 4. Kompression mit einstellbarem Größen-Schwellenwert (⚙ Einstellungen → GIMP Werkstatt, Standard: 150 MB)
+    $warnMb = [int][Math]::Max(1, $script:CompressionRecommendMB)
+    $dangerMb = $warnMb * 2
+    $warnBytes = [long]$warnMb * 1MB
+    $dangerBytes = [long]$dangerMb * 1MB
     if ($Info.IsGz -or $Info.CompressionCode -eq 2) {
         $detailItems.Add(@{
             label   = 'Kompression'
@@ -491,32 +495,32 @@ function Build-AnalyzedRow {
             tone    = 'danger'
             explain = 'Diese XCF ist komplett unkomprimiert gespeichert! Lösung: Verlustfrei nach .xcf.gz komprimieren oder in GIMP unter Datei → Speichern als → "Bessere, aber langsamere Kompression (zlib)" aktivieren.'
         })
-    } elseif ($Info.FileSize -ge 100MB) {
+    } elseif ($Info.FileSize -ge $dangerBytes) {
         $isPoorComp = $true
-        [void]$badges.Add('❗ RLE >100 MB')
+        [void]$badges.Add("❗ RLE ≥${dangerMb} MB")
         $rowTone = 'warn'
         $detailItems.Add(@{
             label   = 'Kompression'
             value   = "Nur Standard-RLE bei $(Format-Bytes $Info.FileSize)"
             tone    = 'danger'
-            explain = "Bei Dateien über 100 MB ist Standard-RLE ungenügend! Lösung: Oben unter 'Kompression → .xcf.gz' packen (spart meist 25–45 %, 100 % verlustfrei mit SHA-256) oder in GIMP beim Speichern zlib aktivieren."
+            explain = "Bei großen Dateien ab ${dangerMb} MB ist Standard-RLE ungenügend! Lösung: Oben unter 'Kompression → .xcf.gz' packen (spart meist 25–45 %, 100 % verlustfrei mit SHA-256) oder in GIMP beim Speichern zlib aktivieren."
         })
-    } elseif ($Info.FileSize -ge 25MB) {
+    } elseif ($Info.FileSize -ge $warnBytes) {
         $isPoorComp = $true
-        [void]$badges.Add('⚠ RLE ≥25 MB')
+        [void]$badges.Add("⚠ RLE ≥${warnMb} MB")
         if (-not $rowTone) { $rowTone = 'junction' }
         $detailItems.Add(@{
             label   = 'Kompression'
             value   = "Standard-RLE ($(Format-Bytes $Info.FileSize))"
             tone    = 'warn'
-            explain = "Ab 25 MB lohnt sich eine stärkere Kompression spürbar. Mit 'Komprimieren (.xcf.gz)' sparst du typischerweise rund ein Drittel Speicherplatz ohne jeden Qualitätsverlust (GIMP öffnet .xcf.gz direkt)."
+            explain = "Ab ${warnMb} MB (änderbar unter ⚙ Einstellungen) lohnt sich eine stärkere Kompression spürbar. Oben unter 'Kompression → .xcf.gz' sparst du typischerweise rund ein Drittel Speicherplatz ohne Qualitätsverlust."
         })
     } else {
         $detailItems.Add(@{
             label   = 'Kompression'
             value   = "Standard-RLE ($(Format-Bytes $Info.FileSize))"
             tone    = 'ok'
-            explain = "Unter 25 MB ist GIMPs schnelles Standard-RLE völlig ausreichend – kein extra Packen nötig."
+            explain = "Unter ${warnMb} MB (änderbar unter ⚙ Einstellungen) ist GIMPs schnelles Standard-RLE völlig ausreichend – kein extra Packen nötig."
         })
     }
 
@@ -696,7 +700,7 @@ function Invoke-ScanXcf {
         @{
             label = 'Kompression nötig'
             value = "$countComp Datei(en)"
-            sub   = 'Unkomprimiert oder RLE ≥ 25 MB'
+            sub   = "Unkomprimiert oder RLE ≥ $($script:CompressionRecommendMB) MB"
             tone  = $(if ($countComp -gt 0) { 'warn' } else { 'ok' })
         }
     )
@@ -1119,6 +1123,13 @@ try {
     $ctx = [System.IO.File]::ReadAllText($ContextFile, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
     $action = [string]$ctx.action
     $workingDir = [string]$ctx.workingDir
+
+    $script:CompressionRecommendMB = 150
+    if ($ctx.PSObject.Properties['settings'] -and $null -ne $ctx.settings -and
+        $ctx.settings.PSObject.Properties['compressionRecommendMB'] -and $null -ne $ctx.settings.compressionRecommendMB) {
+        $cfgMb = [int][Math]::Round([double]$ctx.settings.compressionRecommendMB, 0)
+        if ($cfgMb -ge 1) { $script:CompressionRecommendMB = $cfgMb }
+    }
 
     $p = $ctx.params
     $includeSub      = ($p -and $p.PSObject.Properties['includeSubfolders'] -and $p.includeSubfolders -eq $true)
