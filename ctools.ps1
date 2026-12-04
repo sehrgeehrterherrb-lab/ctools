@@ -2454,10 +2454,68 @@ function Initialize-FolderTree {
             [void]$folderTree.Items.Add($qNode)
         }
 
-        # Bereite Laufwerke
-        foreach ($drv in ([System.IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady })) {
-            $lbl = if ($drv.VolumeLabel) { "$($drv.Name.TrimEnd('\')) ($($drv.VolumeLabel))" } else { $drv.Name.TrimEnd('\') }
-            [void]$folderTree.Items.Add((New-FolderTreeNode -Path $drv.RootDirectory.FullName -DisplayName $lbl))
+        # Bereite Festplatten sofort (Fixed = ~4 ms); Wechsel-/Netzlaufwerke asynchron nachladen (verhindert 10s-Timeout bei leeren Kartenlesern wie F:\)
+        $asyncDrives = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($drv in [System.IO.DriveInfo]::GetDrives()) {
+            if ($drv.DriveType -eq [System.IO.DriveType]::Fixed) {
+                try {
+                    if ($drv.IsReady) {
+                        $lbl = if ($drv.VolumeLabel) { "$($drv.Name.TrimEnd('\')) ($($drv.VolumeLabel))" } else { $drv.Name.TrimEnd('\') }
+                        [void]$folderTree.Items.Add((New-FolderTreeNode -Path $drv.RootDirectory.FullName -DisplayName $lbl -IsJunctionHint $false))
+                    }
+                } catch {}
+            } elseif ($drv.DriveType -in @([System.IO.DriveType]::Removable, [System.IO.DriveType]::Network)) {
+                [void]$asyncDrives.Add($drv.Name)
+            }
+        }
+
+        if ($asyncDrives.Count -gt 0) {
+            try {
+                $ps = [powershell]::Create()
+                [void]$ps.AddScript({
+                    param($names)
+                    $res = @()
+                    foreach ($n in $names) {
+                        try {
+                            $di = New-Object System.IO.DriveInfo($n)
+                            if ($di.IsReady) {
+                                $lbl = if ($di.VolumeLabel) { "$($di.Name.TrimEnd('\')) ($($di.VolumeLabel))" } else { $di.Name.TrimEnd('\') }
+                                $res += [pscustomobject]@{ Path = $di.RootDirectory.FullName; Label = $lbl }
+                            }
+                        } catch {}
+                    }
+                    return $res
+                }).AddArgument($asyncDrives.ToArray())
+                $ar = $ps.BeginInvoke()
+                $drvTimer = New-Object System.Windows.Threading.DispatcherTimer
+                $drvTimer.Interval = [TimeSpan]::FromMilliseconds(250)
+                $drvTimer.Tag = [pscustomobject]@{ Ps = $ps; Ar = $ar }
+                $drvTimer.add_Tick({
+                    param($s, $e)
+                    $st = $s.Tag
+                    if (-not $st.Ar.IsCompleted) { return }
+                    $s.Stop()
+                    try {
+                        $readyDrives = $st.Ps.EndInvoke($st.Ar)
+                        foreach ($rd in @($readyDrives)) {
+                            if ($rd -and $rd.Path) {
+                                $exists = $false
+                                foreach ($it in $folderTree.Items) {
+                                    if ($it -is [System.Windows.Controls.TreeViewItem] -and [string]::Equals(([string]$it.Tag).TrimEnd('\'), ([string]$rd.Path).TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase)) {
+                                        $exists = $true; break
+                                    }
+                                }
+                                if (-not $exists) {
+                                    [void]$folderTree.Items.Add((New-FolderTreeNode -Path $rd.Path -DisplayName $rd.Label -IsJunctionHint $false))
+                                }
+                            }
+                        }
+                    } catch {} finally {
+                        try { $st.Ps.Dispose() } catch {}
+                    }
+                })
+                $drvTimer.Start()
+            } catch {}
         }
 
         if (-not [string]::IsNullOrWhiteSpace($ExpandToPath) -and [System.IO.Directory]::Exists($ExpandToPath)) {
@@ -3293,7 +3351,7 @@ $window.add_ContentRendered({
 
     Add-RecentDir -DirPath $script:WorkingDir
     Update-WorkingDirBadge -DirPath $script:WorkingDir
-    if ($treeSidebar.Visibility -eq 'Visible') {
+    if ($treeSidebar.Visibility -eq 'Visible' -and $folderTree.Items.Count -eq 0) {
         Initialize-FolderTree -ExpandToPath $script:WorkingDir
     }
     Write-AppLog "ctools $($script:VersionInfo.Display) gestartet. Ordner: $($script:WorkingDir)" 'info'
