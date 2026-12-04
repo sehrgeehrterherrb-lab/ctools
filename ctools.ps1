@@ -452,6 +452,8 @@ $script:UpdateRunner = $null
                                 Style="{StaticResource HeaderBtn}" MinHeight="22" FontSize="12" ToolTip="Ordnerbaum aktualisieren"/>
                     </DockPanel>
                     <TreeView x:Name="FolderTree" BorderThickness="0" Background="Transparent" FontSize="12.5"
+                              VirtualizingStackPanel.IsVirtualizing="True"
+                              VirtualizingStackPanel.VirtualizationMode="Recycling"
                               ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto"/>
                 </DockPanel>
             </Border>
@@ -1793,7 +1795,7 @@ $script:PollTimer.add_Tick({
             $script:RunnerNeedsRefresh = $false
             Update-WorkingDirBadge -DirPath $script:WorkingDir
             if ($treeSidebar.Visibility -eq 'Visible') {
-                Initialize-FolderTree -ExpandToPath $script:WorkingDir
+                Refresh-FolderTreePath -TargetPath $script:WorkingDir
             }
             Invoke-ToolAction -Tool $script:ActiveTool -Action $script:ActiveTool.OnActivateAction
         }
@@ -2247,27 +2249,36 @@ function Update-WorkingDirBadge {
     }
 }
 
-# --- Ordnerbaum links (Lazy-Loading, Schnellzugriff & Junction-Markierung) ---
+# --- Ordnerbaum links (Virtualisiert, Lazy-Loading via .NET EnumerateDirectories, 1 zentraler Handler) ---
 $script:SuppressTreeSelection = $false
+$_treeBc = New-Object System.Windows.Media.BrushConverter
+$script:TreeBrushQuick    = $_treeBc.ConvertFromString('#1D4ED8'); $script:TreeBrushQuick.Freeze()
+$script:TreeBrushJunction = $_treeBc.ConvertFromString('#B45309'); $script:TreeBrushJunction.Freeze()
+$script:TreeBrushNormal   = $_treeBc.ConvertFromString('#1E293B'); $script:TreeBrushNormal.Freeze()
+$script:TreeNodePadding   = New-Object System.Windows.Thickness(2, 2, 4, 2)
 
 function New-FolderTreeNode {
     param(
         [string]$Path,
         [string]$DisplayName = '',
-        [switch]$IsQuickAccess
+        [switch]$IsQuickAccess,
+        [object]$IsJunctionHint = $null
     )
-    $bc = New-Object System.Windows.Media.BrushConverter
     $item = New-Object System.Windows.Controls.TreeViewItem
     $item.Tag = $Path
-    $item.Padding = New-Object System.Windows.Thickness(2, 2, 4, 2)
+    $item.Padding = $script:TreeNodePadding
 
     $isJunction = $false
-    try {
-        if ([System.IO.Directory]::Exists($Path)) {
-            $attr = [System.IO.File]::GetAttributes($Path)
-            $isJunction = (($attr -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
-        }
-    } catch {}
+    if ($null -ne $IsJunctionHint) {
+        $isJunction = [bool]$IsJunctionHint
+    } else {
+        try {
+            if ([System.IO.Directory]::Exists($Path)) {
+                $attr = [System.IO.File]::GetAttributes($Path)
+                $isJunction = (($attr -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+            }
+        } catch {}
+    }
 
     $label = if (-not [string]::IsNullOrWhiteSpace($DisplayName)) { $DisplayName } else {
         $leaf = [System.IO.Path]::GetFileName($Path.TrimEnd('\'))
@@ -2278,39 +2289,131 @@ function New-FolderTreeNode {
     if ($IsQuickAccess) {
         $tb.Text = "★ $label"
         $tb.FontWeight = 'SemiBold'
-        $tb.Foreground = $bc.ConvertFromString('#1D4ED8')
+        $tb.Foreground = $script:TreeBrushQuick
     } elseif ($isJunction) {
         $tb.Text = "🔗 $label"
         $tb.FontWeight = 'SemiBold'
-        $tb.Foreground = $bc.ConvertFromString('#B45309')
+        $tb.Foreground = $script:TreeBrushJunction
         $item.ToolTip = "Ausgelagerter Ordner (Junction): $Path"
     } else {
         $tb.Text = "📁 $label"
-        $tb.Foreground = $bc.ConvertFromString('#1E293B')
+        $tb.Foreground = $script:TreeBrushNormal
     }
     $item.Header = $tb
 
-    # Immer einen Dummy-Kindknoten anlegen (0 Extra-Plattenzugriffe beim Anzeigen → instant Aufklappen!)
+    # Immer einen Dummy-Kindknoten anlegen (0 Extra-Plattenzugriffe beim Anzeigen)
     $dummy = New-Object System.Windows.Controls.TreeViewItem
     $dummy.Tag = '__DUMMY__'
     [void]$item.Items.Add($dummy)
 
-    $item.add_Expanded({
-        param($s, $e)
-        if ($e.OriginalSource -ne $s) { return }
-        if ($s.Items.Count -eq 1 -and $s.Items[0].Tag -eq '__DUMMY__') {
-            $s.Items.Clear()
-            $dirPath = [string]$s.Tag
-            try {
-                $subs = @(Get-ChildItem -LiteralPath $dirPath -Directory -ErrorAction SilentlyContinue | Sort-Object Name)
-                foreach ($sub in $subs) {
-                    [void]$s.Items.Add((New-FolderTreeNode -Path $sub.FullName))
-                }
-            } catch {}
-        }
-    })
-
     return $item
+}
+
+function Populate-FolderTreeNode {
+    param(
+        [System.Windows.Controls.TreeViewItem]$Node,
+        [switch]$Force
+    )
+    if ($null -eq $Node) { return }
+    $isDummy = ($Node.Items.Count -eq 1 -and $Node.Items[0] -is [System.Windows.Controls.TreeViewItem] -and $Node.Items[0].Tag -eq '__DUMMY__')
+    if (-not $isDummy -and -not $Force) { return }
+
+    $Node.Items.Clear()
+    $dirPath = [string]$Node.Tag
+    if ([string]::IsNullOrWhiteSpace($dirPath)) { return }
+    try {
+        $di = New-Object System.IO.DirectoryInfo($dirPath)
+        $list = New-Object 'System.Collections.Generic.List[System.IO.DirectoryInfo]'
+        foreach ($sub in $di.EnumerateDirectories()) {
+            [void]$list.Add($sub)
+        }
+        if ($list.Count -gt 1) {
+            $arr = $list.ToArray()
+            $keys = New-Object string[] $arr.Length
+            for ($i = 0; $i -lt $arr.Length; $i++) { $keys[$i] = $arr[$i].Name }
+            [Array]::Sort($keys, $arr, [System.StringComparer]::CurrentCultureIgnoreCase)
+        } else {
+            $arr = $list.ToArray()
+        }
+        foreach ($sub in $arr) {
+            $isJ = (($sub.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+            [void]$Node.Items.Add((New-FolderTreeNode -Path $sub.FullName -DisplayName $sub.Name -IsJunctionHint $isJ))
+        }
+    } catch {}
+}
+
+$folderTree.AddHandler(
+    [System.Windows.Controls.TreeViewItem]::ExpandedEvent,
+    [System.Windows.RoutedEventHandler]{
+        param($s, $e)
+        $node = $e.OriginalSource
+        if ($node -is [System.Windows.Controls.TreeViewItem]) {
+            Populate-FolderTreeNode -Node $node
+        }
+    }
+)
+
+function Find-TreeNodeByPath {
+    param(
+        [System.Windows.Controls.ItemCollection]$Items,
+        [string]$TargetPath
+    )
+    $targetNorm = $TargetPath.TrimEnd('\')
+    foreach ($it in $Items) {
+        if (-not ($it -is [System.Windows.Controls.TreeViewItem]) -or $it.Tag -eq '__DUMMY__') { continue }
+        $np = ([string]$it.Tag).TrimEnd('\')
+        if ([string]::Equals($np, $targetNorm, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $it
+        }
+        if ($targetNorm.StartsWith($np + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $found = Find-TreeNodeByPath -Items $it.Items -TargetPath $targetNorm
+            if ($null -ne $found) { return $found }
+        }
+    }
+    return $null
+}
+
+function Refresh-FolderTreePath {
+    param([string]$TargetPath)
+    if ($folderTree.Items.Count -eq 0) {
+        Initialize-FolderTree -ExpandToPath $TargetPath
+        return
+    }
+    if ([string]::IsNullOrWhiteSpace($TargetPath)) { return }
+    $script:SuppressTreeSelection = $true
+    try {
+        # Gezielt nur den betroffenen Knoten (und ggf. Elternknoten für Junction-Symbol) neu laden
+        $parentPath = [System.IO.Path]::GetDirectoryName($TargetPath.TrimEnd('\'))
+        $node = Find-TreeNodeByPath -Items $folderTree.Items -TargetPath $TargetPath
+        if ($null -ne $node) {
+            if ($node.IsExpanded) {
+                Populate-FolderTreeNode -Node $node -Force
+            }
+            # Eigenes Junction-Icon ggf. aktualisieren
+            if ($node.Header -is [System.Windows.Controls.TextBlock] -and -not $node.Header.Text.StartsWith('★')) {
+                try {
+                    $isJ = (([System.IO.File]::GetAttributes($TargetPath) -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+                    $leaf = [System.IO.Path]::GetFileName($TargetPath.TrimEnd('\'))
+                    if ($isJ) {
+                        $node.Header.Text = "🔗 $leaf"
+                        $node.Header.FontWeight = 'SemiBold'
+                        $node.Header.Foreground = $script:TreeBrushJunction
+                    } else {
+                        $node.Header.Text = "📁 $leaf"
+                        $node.Header.FontWeight = 'Normal'
+                        $node.Header.Foreground = $script:TreeBrushNormal
+                    }
+                } catch {}
+            }
+        } elseif ($parentPath) {
+            $pNode = Find-TreeNodeByPath -Items $folderTree.Items -TargetPath $parentPath
+            if ($null -ne $pNode -and $pNode.IsExpanded) {
+                Populate-FolderTreeNode -Node $pNode -Force
+            }
+        }
+    } finally {
+        $script:SuppressTreeSelection = $false
+    }
 }
 
 function Expand-TreeNodeToPath {
@@ -2328,6 +2431,7 @@ function Expand-TreeNodeToPath {
     if (-not $targetNorm.StartsWith($nodePath + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
         return $false
     }
+    Populate-FolderTreeNode -Node $Node
     $Node.IsExpanded = $true
     foreach ($child in $Node.Items) {
         if ($child -is [System.Windows.Controls.TreeViewItem] -and $child.Tag -ne '__DUMMY__') {

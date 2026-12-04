@@ -20,7 +20,13 @@
           "id": "btnOverview",
           "label": "Statistik & Archive",
           "action": "Overview",
-          "tooltip": "Speicherplatz und alle ausgelagerten Ordner im Datengrab anzeigen"
+          "tooltip": "Speicherplatz und alle ausgelagerten Ordner im Datengrab anzeigen (optional rekursiv ab aktuellem Ordner)"
+        },
+        {
+          "type": "checkbox",
+          "id": "overviewRecursive",
+          "label": "Aktueller Ordner (rekursiv)",
+          "default": false
         }
       ]
     },

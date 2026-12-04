@@ -816,10 +816,225 @@ function Show-Subfolders {
     Send-Progress 100 "$($rows.Count) Unterordner in '$curLeaf' geladen ($localCount lokal, $junctionCount ausgelagert)."
 }
 
-# --- Statistik & Übersicht ---
+# --- Statistik & Übersicht (global oder rekursive Junction-Schaltzentrale) ---
+function Get-ArchivePayloadInfo {
+    param([string]$ArchiveDir)
+    [int]$payloadFiles = 0
+    [int]$subDirs = 0
+    if ([System.IO.Directory]::Exists($ArchiveDir)) {
+        try {
+            $di = New-Object System.IO.DirectoryInfo($ArchiveDir)
+            foreach ($sd in $di.EnumerateDirectories()) { $subDirs++ }
+            foreach ($f in $di.EnumerateFiles()) {
+                if (-not [string]::Equals($f.Name, $MetadataFileName, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $payloadFiles++
+                }
+            }
+        } catch {
+            # Im Zweifel konservativ > 0 annehmen, damit niemals blind gelöscht wird
+            $payloadFiles = 1
+        }
+    }
+    return @{ PayloadFiles = $payloadFiles; SubDirs = $subDirs }
+}
+
+function Build-ArchiveDetails {
+    param(
+        [string]$DisplayName,
+        [string]$SourcePath,
+        [string]$ArchivePath,
+        [string]$Status,
+        [string]$CreatedUtc = '',
+        [bool]$TargetExists = $true,
+        [bool]$HasMetadata = $true
+    )
+    $items = New-Object 'System.Collections.Generic.List[object]'
+    $actions = New-Object 'System.Collections.Generic.List[object]'
+
+    # Prüfen, was am Originalpfad liegt
+    $srcExists = (-not [string]::IsNullOrWhiteSpace($SourcePath) -and [System.IO.Directory]::Exists($SourcePath))
+    $srcIsJunction = $false
+    $pointsToThisArchive = $false
+    if ($srcExists) {
+        try {
+            $sAttr = [System.IO.File]::GetAttributes($SourcePath)
+            $srcIsJunction = (($sAttr -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+            if ($srcIsJunction -and $ArchivePath) {
+                try {
+                    Initialize-NativeJunctionSupport
+                    $jTgt = [Datengrab.Reparse]::GetMountPointTarget($SourcePath)
+                    if ($jTgt -and (Test-PathEqual $jTgt $ArchivePath)) { $pointsToThisArchive = $true }
+                } catch {}
+            }
+        } catch {}
+    }
+
+    if ($Status -eq 'Active' -and $TargetExists -and $HasMetadata) {
+        $items.Add(@{
+            label   = 'Status'
+            value   = 'Aktive Junction'
+            tone    = 'ok'
+            explain = 'Der Ordner ist sauber ins Datengrab ausgelagert und über eine NTFS-Junction transparent erreichbar.'
+        })
+        if ($ArchivePath) {
+            $items.Add(@{ label = 'Archivziel'; value = $ArchivePath; tone = 'normal' })
+        }
+        if ($CreatedUtc) {
+            $items.Add(@{ label = 'Ausgelagert am'; value = $CreatedUtc; tone = 'normal' })
+        }
+        if ($pointsToThisArchive) {
+            $actions.Add(@{
+                label   = 'Auf schnelle Platte zurückholen'
+                action  = 'BatchRestore'
+                style   = 'accent'
+                confirm = "Diesen Ordner auf die schnelle Platte zurückholen?`n$SourcePath"
+            })
+        } elseif ($srcExists -and -not $srcIsJunction) {
+            $pInfo = Get-ArchivePayloadInfo -ArchiveDir $ArchivePath
+            if ($pInfo.PayloadFiles -eq 0 -and $pInfo.SubDirs -eq 0) {
+                $items.Add(@{
+                    label   = 'Hinweis'
+                    value   = 'Verwaiste leere .junction.ini'
+                    tone    = 'warn'
+                    explain = 'Am Originalpfad existiert bereits wieder ein normaler Ordner, und im Archiv liegt nur noch die .junction.ini (0 Nutzdaten). Ein Datenverlust beim Bereinigen ist ausgeschlossen.'
+                })
+                $actions.Add(@{
+                    label   = 'Leeren Archiv-Rest bereinigen'
+                    action  = 'CleanupErrorArchive'
+                    style   = 'primary'
+                    confirm = "Leeren Archiv-Rest (enthält nur .junction.ini, 0 Nutzdaten) auf der Archivplatte entfernen?`n$ArchivePath"
+                })
+            } else {
+                $items.Add(@{
+                    label   = 'Hinweis'
+                    value   = 'Original ist keine Junction mehr'
+                    tone    = 'warn'
+                    explain = "Am Originalpfad liegt ein normaler Ordner, im Archiv liegen aber noch $($pInfo.PayloadFiles) Datei(en) / $($pInfo.SubDirs) Unterordner. Bitte manuell prüfen."
+                })
+            }
+        }
+    } elseif ($Status -in @('Error', 'Preparing', 'Copied')) {
+        $pInfo = Get-ArchivePayloadInfo -ArchiveDir $ArchivePath
+        $isEmptyIniOnly = ($pInfo.PayloadFiles -eq 0 -and $pInfo.SubDirs -eq 0 -and -not $pointsToThisArchive)
+
+        if ($isEmptyIniOnly) {
+            $items.Add(@{
+                label   = 'Vermutliche Ursache'
+                value   = "Abbruch vor dem Kopieren ($Status)"
+                tone    = 'warn'
+                explain = 'Der Auslagerungsversuch wurde abgebrochen, bevor Nutzdaten kopiert wurden (z. B. gesperrte Datei, unterbrochener Vorgang oder fehlende Berechtigung).'
+            })
+            $items.Add(@{
+                label   = 'Datensicherheit'
+                value   = 'Nur .junction.ini (0 Nutzdaten)'
+                tone    = 'ok'
+                explain = 'Im Archivordner befindet sich ausschließlich die Verwaltungsdatei .junction.ini. Ein Datenverlust beim Bereinigen ist ausgeschlossen.'
+            })
+            $actions.Add(@{
+                label   = 'Leeren Fehler-Rest bereinigen'
+                action  = 'CleanupErrorArchive'
+                style   = 'primary'
+                confirm = "Leeren Fehler-Ordner (enthält nur .junction.ini, 0 Nutzdaten) auf der Archivplatte endgültig entfernen?`n$ArchivePath"
+            })
+        } else {
+            $items.Add(@{
+                label   = 'Vermutliche Ursache'
+                value   = "Abbruch nach Teilkopie ($Status)"
+                tone    = 'danger'
+                explain = "Der Auslagerungsversuch brach ab, nachdem bereits $($pInfo.PayloadFiles) Datei(en) / $($pInfo.SubDirs) Unterordner kopiert wurden (z. B. Datei im Original gesperrt oder Junction-Erstellung fehlgeschlagen)."
+            })
+            $items.Add(@{
+                label   = 'Kein automatisches Löschen'
+                value   = 'Enthält noch Nutzdaten'
+                tone    = 'warn'
+                explain = 'Um Datenverlust sicher auszuschließen, wird hier kein Bereinigen-Button angeboten. Bitte prüfe zuerst, ob alle Dateien am Originalpfad vollständig vorhanden sind.'
+            })
+        }
+        $srcLabel = if (-not $srcExists) { 'Nicht gefunden' } elseif ($srcIsJunction) { 'Vorhanden (Junction)' } else { 'Vorhanden (normaler Ordner)' }
+        $items.Add(@{ label = 'Originalpfad'; value = $srcLabel; tone = $(if ($srcExists) { 'ok' } else { 'danger' }) })
+        if ($ArchivePath) { $items.Add(@{ label = 'Archivordner'; value = $ArchivePath; tone = 'normal' }) }
+    } else {
+        if (-not $TargetExists) {
+            $items.Add(@{
+                label   = 'Problem'
+                value   = 'Junction-Ziel fehlt'
+                tone    = 'danger'
+                explain = "Die Junction zeigt auf '$ArchivePath', aber dieser Zielordner existiert nicht (z. B. Platte nicht angeschlossen oder Ziel verschoben/gelöscht)."
+            })
+        } elseif (-not $HasMetadata) {
+            $items.Add(@{
+                label   = 'Hinweis'
+                value   = 'Fremde Junction (ohne .junction.ini)'
+                tone    = 'warn'
+                explain = "Diese Junction wurde nicht von ctools angelegt (oder .junction.ini fehlt im Ziel '$ArchivePath'). Sie kann nicht automatisch über Datengrab zurückgeholt werden."
+            })
+        }
+        if ($ArchivePath) { $items.Add(@{ label = 'Zielpfad'; value = $ArchivePath; tone = 'normal' }) }
+    }
+
+    return @{
+        title   = if ($DisplayName) { $DisplayName } else { $SourcePath }
+        items   = $items.ToArray()
+        actions = $actions.ToArray()
+    }
+}
+
+function Cleanup-EmptyErrorArchive {
+    param([string]$ArchivePath)
+    if ([string]::IsNullOrWhiteSpace($ArchivePath)) { throw 'Kein Archivpfad übergeben.' }
+    $normArch = Normalize-Path $ArchivePath
+    $normTargetRoot = Normalize-Path $TargetRoot
+    if (-not (Test-IsDescendantPath $normArch $normTargetRoot)) {
+        throw "Sicherheitsabbruch: Ordner liegt nicht innerhalb des Datengrabs ($normTargetRoot)."
+    }
+    if (-not [System.IO.Directory]::Exists($normArch)) {
+        Send-Log "Archivordner existiert bereits nicht mehr: $normArch" 'info'
+        return
+    }
+    $metaPath = Get-MetadataPath $normArch
+    if (-not [System.IO.File]::Exists($metaPath)) {
+        throw "Sicherheitsabbruch: Im Ordner fehlt '$MetadataFileName'."
+    }
+    $meta = Read-Metadata $normArch
+    $st = [string]$meta['Status']
+    $srcPath = [string]$meta['SourcePath']
+
+    # Niemals löschen, wenn am Originalpfad eine aktive Junction genau auf diesen Ordner zeigt!
+    if ($srcPath -and [System.IO.Directory]::Exists($srcPath)) {
+        $sAttr = [System.IO.File]::GetAttributes($srcPath)
+        if (($sAttr -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            Initialize-NativeJunctionSupport
+            $jTgt = [Datengrab.Reparse]::GetMountPointTarget($srcPath)
+            if ($jTgt -and (Test-PathEqual $jTgt $normArch)) {
+                throw "Sicherheitsabbruch: Eine aktive Junction am Originalpfad zeigt noch auf diesen Ordner!"
+            }
+        }
+    }
+
+    # Strengster Nutzdaten-Check: 0 Unterordner, 0 Dateien außer .junction.ini
+    $pInfo = Get-ArchivePayloadInfo -ArchiveDir $normArch
+    if ($pInfo.PayloadFiles -gt 0 -or $pInfo.SubDirs -gt 0) {
+        throw "Sicherheitsabbruch: Ordner enthält noch $($pInfo.PayloadFiles) Datei(en) und $($pInfo.SubDirs) Unterordner. Datenverlust wird verhindert."
+    }
+
+    if ($st -notin @('Error', 'Preparing', 'Copied', 'Active')) {
+        throw "Sicherheitsabbruch: Unerwarteter Archivstatus '$st'."
+    }
+
+    Remove-Item -LiteralPath $normArch -Recurse -Force
+    Send-Log "Leeren Archiv-Rest bereinigt (nur .junction.ini, 0 Nutzdaten): $normArch" 'ok'
+}
+
 function Show-Overview {
-    param([string]$WorkingDir)
-    Send-Progress -1 'Lade Speicherplatz- und Datengrab-Statistik…'
+    param(
+        [string]$WorkingDir,
+        [switch]$RecursiveCurrent
+    )
+    if ($RecursiveCurrent) {
+        Send-Progress -1 "Scanne Junctions rekursiv ab '$WorkingDir'…"
+    } else {
+        Send-Progress -1 'Lade Speicherplatz- und Datengrab-Statistik…'
+    }
 
     $stats = New-Object 'System.Collections.Generic.List[object]'
 
@@ -859,43 +1074,137 @@ function Show-Overview {
         $stats.Add(@{ label = 'Große Platte'; value = 'Nicht verbunden'; sub = $TargetRoot; tone = 'warn' })
     }
 
-    # 3. Ausgelagerte Archive scannen
+    # 3. Archive / Junctions scannen
     $rows = New-Object 'System.Collections.Generic.List[object]'
     [long]$totalArchivedBytes = 0
     [int]$activeCount = 0
+    [int]$scannedDirs = 0
 
-    if ([System.IO.Directory]::Exists($TargetRoot)) {
-        foreach ($dir in (Get-ChildItem -LiteralPath $TargetRoot -Directory -ErrorAction SilentlyContinue | Sort-Object Name)) {
-            $metaPath = Get-MetadataPath $dir.FullName
-            if (-not [System.IO.File]::Exists($metaPath)) { continue }
-            try {
-                $meta = Read-Metadata $dir.FullName
-                $sz = Get-DirectorySizeFast -Root $dir.FullName
-                $status = [string]$meta['Status']
-                if ($status -eq 'Active') {
-                    $activeCount++
-                    $totalArchivedBytes += $sz.Bytes
+    if ($RecursiveCurrent) {
+        Initialize-NativeJunctionSupport
+        $scanRoot = Normalize-Path $WorkingDir
+        if ([System.IO.Directory]::Exists($scanRoot)) {
+            $queue = New-Object 'System.Collections.Generic.Queue[string]'
+            $queue.Enqueue($scanRoot)
+            while ($queue.Count -gt 0) {
+                $cur = $queue.Dequeue()
+                $scannedDirs++
+                if (($scannedDirs % 40) -eq 0) {
+                    Send-Progress -1 "Scanne Unterordner… ($scannedDirs geprüft, $($rows.Count) Junctions gefunden)"
                 }
-                $rows.Add(@{
-                    Path      = [string]$meta['SourcePath']
-                    Name      = [System.IO.Path]::GetFileName([string]$meta['SourcePath'])
-                    Status    = if ($status -eq 'Active') { '🔗 Active' } else { $status }
-                    Bytes     = [long]$sz.Bytes
-                    SizeText  = Format-Bytes $sz.Bytes
-                    FileCount = [string]$sz.Files
-                    FileNum   = [int]$sz.Files
-                    Archive   = $dir.FullName
-                    _rowTone  = if ($status -eq 'Active') { 'junction' } elseif ($status -eq 'Error') { 'warn' } else { '' }
-                    _checked  = $false
-                })
-            } catch {}
+                $isJ = $false
+                try {
+                    $attr = [System.IO.File]::GetAttributes($cur)
+                    $isJ = (($attr -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+                } catch { continue }
+
+                if ($isJ) {
+                    # Junction gefunden → nicht weiter absteigen, Ziel und Status ermitteln
+                    $jTarget = ''
+                    try { $jTarget = [Datengrab.Reparse]::GetMountPointTarget($cur) } catch {}
+                    $tgtExists = (-not [string]::IsNullOrWhiteSpace($jTarget) -and [System.IO.Directory]::Exists($jTarget))
+                    $hasMeta = ($tgtExists -and [System.IO.File]::Exists((Get-MetadataPath $jTarget)))
+                    $statusRaw = 'Fremd'
+                    $statusLabel = '⚠ Ohne .junction.ini'
+                    $createdUtc = ''
+                    $rowTone = 'warn'
+                    [long]$bytes = 0
+                    [int]$fileCnt = 0
+
+                    if ($tgtExists) {
+                        $sz = Get-DirectorySizeFast -Root $jTarget
+                        $bytes = [long]$sz.Bytes
+                        $fileCnt = [int]$sz.Files
+                    }
+                    if (-not $tgtExists) {
+                        $statusRaw = 'MissingTarget'
+                        $statusLabel = '❗ Ziel fehlt'
+                        $rowTone = 'warn'
+                    } elseif ($hasMeta) {
+                        try {
+                            $meta = Read-Metadata $jTarget
+                            $statusRaw = [string]$meta['Status']
+                            if ($meta.ContainsKey('CreatedUtc')) { $createdUtc = [string]$meta['CreatedUtc'] }
+                            if ($statusRaw -eq 'Active') {
+                                $statusLabel = '🔗 Active'
+                                $rowTone = 'junction'
+                                $activeCount++
+                                $totalArchivedBytes += $bytes
+                            } else {
+                                $statusLabel = $statusRaw
+                                $rowTone = if ($statusRaw -eq 'Error') { 'warn' } else { '' }
+                            }
+                        } catch {}
+                    } else {
+                        $totalArchivedBytes += $bytes
+                    }
+
+                    $name = [System.IO.Path]::GetFileName($cur)
+                    $details = Build-ArchiveDetails -DisplayName $name -SourcePath $cur -ArchivePath $jTarget -Status $statusRaw -CreatedUtc $createdUtc -TargetExists $tgtExists -HasMetadata $hasMeta
+                    $rows.Add(@{
+                        Path      = $cur
+                        Name      = $name
+                        Status    = $statusLabel
+                        Bytes     = $bytes
+                        SizeText  = if ($tgtExists) { Format-Bytes $bytes } else { '—' }
+                        FileCount = if ($tgtExists) { [string]$fileCnt } else { '—' }
+                        FileNum   = $fileCnt
+                        Archive   = $jTarget
+                        _rowTone  = $rowTone
+                        _checked  = $false
+                        _details  = $details
+                    })
+                    continue
+                }
+
+                # Normaler Ordner → direkte Unterordner einreihen
+                try {
+                    $di = New-Object System.IO.DirectoryInfo($cur)
+                    foreach ($sub in $di.EnumerateDirectories()) {
+                        $queue.Enqueue($sub.FullName)
+                    }
+                } catch {}
+            }
+        }
+    } else {
+        if ([System.IO.Directory]::Exists($TargetRoot)) {
+            foreach ($dir in (Get-ChildItem -LiteralPath $TargetRoot -Directory -ErrorAction SilentlyContinue | Sort-Object Name)) {
+                $metaPath = Get-MetadataPath $dir.FullName
+                if (-not [System.IO.File]::Exists($metaPath)) { continue }
+                try {
+                    $meta = Read-Metadata $dir.FullName
+                    $sz = Get-DirectorySizeFast -Root $dir.FullName
+                    $status = [string]$meta['Status']
+                    $srcPath = [string]$meta['SourcePath']
+                    $name = [System.IO.Path]::GetFileName($srcPath)
+                    $createdUtc = if ($meta.ContainsKey('CreatedUtc')) { [string]$meta['CreatedUtc'] } else { '' }
+                    if ($status -eq 'Active') {
+                        $activeCount++
+                        $totalArchivedBytes += $sz.Bytes
+                    }
+                    $details = Build-ArchiveDetails -DisplayName $name -SourcePath $srcPath -ArchivePath $dir.FullName -Status $status -CreatedUtc $createdUtc -TargetExists $true -HasMetadata $true
+                    $rows.Add(@{
+                        Path      = $srcPath
+                        Name      = $name
+                        Status    = if ($status -eq 'Active') { '🔗 Active' } else { $status }
+                        Bytes     = [long]$sz.Bytes
+                        SizeText  = Format-Bytes $sz.Bytes
+                        FileCount = [string]$sz.Files
+                        FileNum   = [int]$sz.Files
+                        Archive   = $dir.FullName
+                        _rowTone  = if ($status -eq 'Active') { 'junction' } elseif ($status -eq 'Error') { 'warn' } else { '' }
+                        _checked  = $false
+                        _details  = $details
+                    })
+                } catch {}
+            }
         }
     }
 
     $stats.Add(@{
-        label = 'Im Datengrab ausgelagert'
+        label = if ($RecursiveCurrent) { 'Junctions im Unterbaum' } else { 'Im Datengrab ausgelagert' }
         value = Format-Bytes $totalArchivedBytes
-        sub   = "$activeCount aktive(r) Ordner"
+        sub   = if ($RecursiveCurrent) { "$($rows.Count) gefunden ($activeCount aktiv, $scannedDirs Ordner geprüft)" } else { "$activeCount aktive(r) Ordner" }
         tone  = 'normal'
     })
 
@@ -919,21 +1228,31 @@ function Show-Overview {
         tone  = $curTone
     })
 
+    $cols = @(
+        @{ field = 'Name';      header = 'Projektordner'; width = 185 }
+        @{ field = 'Status';    header = 'Status';        width = 105 }
+        @{ field = 'SizeText';  header = 'Größe';         width = 90;  sortField = 'Bytes' }
+        @{ field = 'FileCount'; header = 'Dateien';       width = 70;  sortField = 'FileNum' }
+        @{ field = 'Path';      header = 'Originalpfad';  width = 0 }
+    )
+    if ($RecursiveCurrent) {
+        $cols += @{ field = 'Archive'; header = 'Archivziel'; width = 220 }
+    }
+
     Send-Event @{ type = 'stats'; items = $stats.ToArray() }
     Send-Event @{
         type       = 'table'
         selectable = $true
+        filterable = $true
         keyField   = 'Path'
-        columns    = @(
-            @{ field = 'Name';      header = 'Projektordner'; width = 200 }
-            @{ field = 'Status';    header = 'Status';        width = 90 }
-            @{ field = 'SizeText';  header = 'Größe';         width = 95;  sortField = 'Bytes' }
-            @{ field = 'FileCount'; header = 'Dateien';       width = 75;  sortField = 'FileNum' }
-            @{ field = 'Path';      header = 'Originalpfad';  width = 0 }
-        )
+        columns    = $cols
         rows       = $rows.ToArray()
     }
-    Send-Progress 100 "Übersicht geladen ($activeCount aktive Archive, $(Format-Bytes $totalArchivedBytes) ausgelagert)."
+    if ($RecursiveCurrent) {
+        Send-Progress 100 "Rekursiv geladen: $($rows.Count) Junction(s) in $scannedDirs Ordnern ($(Format-Bytes $totalArchivedBytes))."
+    } else {
+        Send-Progress 100 "Übersicht geladen ($activeCount aktive Archive, $(Format-Bytes $totalArchivedBytes) ausgelagert)."
+    }
 }
 
 # --- Smarte Große-Dateien-Suche (mit Dateityp-Filter, Inhalts-Aufschlüsselung & Unterordner-Check) ---
@@ -1078,7 +1397,30 @@ try {
             Show-Subfolders -WorkingDir $workingDir
         }
         'Overview' {
-            Show-Overview -WorkingDir $workingDir
+            $rec = $false
+            if ($ctx.params -and $ctx.params.PSObject.Properties['overviewRecursive']) {
+                $rec = [bool]$ctx.params.overviewRecursive
+            }
+            Show-Overview -WorkingDir $workingDir -RecursiveCurrent:$rec
+        }
+        'CleanupErrorArchive' {
+            $items = @($ctx.selectedItems)
+            if ($items.Count -eq 0) { throw 'Kein Archiv-Eintrag zum Bereinigen ausgewählt.' }
+            $cleaned = 0
+            foreach ($it in $items) {
+                $arch = ''
+                if ($it.PSObject.Properties['row'] -and $it.row -and $it.row.PSObject.Properties['Archive']) {
+                    $arch = [string]$it.row.Archive
+                }
+                Cleanup-EmptyErrorArchive -ArchivePath $arch
+                $cleaned++
+            }
+            $rec = $false
+            if ($ctx.params -and $ctx.params.PSObject.Properties['overviewRecursive']) {
+                $rec = [bool]$ctx.params.overviewRecursive
+            }
+            Show-Overview -WorkingDir $workingDir -RecursiveCurrent:$rec
+            Send-Event @{ type = 'message'; level = 'info'; title = 'Datengrab – Bereinigung'; text = "Bereinigung abgeschlossen ($cleaned leerer Fehler-Rest entfernt)." }
         }
         'ScanLargeFiles' {
             $mb = 100
