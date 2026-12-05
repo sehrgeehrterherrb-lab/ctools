@@ -1182,8 +1182,20 @@ $script:ActiveColumnFilters = @{} # fieldName -> HashSet[string]
 $script:FilterButtons = @{}       # fieldName -> Button
 $script:ActiveFilterPopup = $null
 
+function Close-MainGridEdit {
+    try {
+        [void]$mainGrid.CommitEdit([System.Windows.Controls.DataGridEditingUnit]::Cell, $true)
+        [void]$mainGrid.CommitEdit([System.Windows.Controls.DataGridEditingUnit]::Row, $true)
+    } catch {}
+    try {
+        [void]$mainGrid.CancelEdit([System.Windows.Controls.DataGridEditingUnit]::Cell)
+        [void]$mainGrid.CancelEdit([System.Windows.Controls.DataGridEditingUnit]::Row)
+    } catch {}
+}
+
 function Apply-TableFilters {
     if ($null -eq $script:CurrentTable) { return }
+    Close-MainGridEdit
     $bc = New-Object System.Windows.Media.BrushConverter
     $parts = New-Object 'System.Collections.Generic.List[string]'
 
@@ -1443,6 +1455,7 @@ function Show-ColumnFilterPopup {
 
 function Render-Table {
     param($EventObj)
+    Close-MainGridEdit
     $script:LastTableEvent = $EventObj
     $script:ActiveColumnFilters.Clear()
     $script:FilterButtons.Clear()
@@ -3445,7 +3458,14 @@ $window.add_ContentRendered({
 $window.Dispatcher.add_UnhandledException({
     param($s, $e)
     try {
-        $msg = "UNHANDLED WPF EXCEPTION: $($e.Exception.ToString())"
+        $exStr = $e.Exception.ToString()
+        # Bekannter .NET-4.8-WPF-DataGrid-Automation-Bug (CellAutomationValueHolder -> UIElementAutomationPeer.FromElement(null))
+        if ($e.Exception -is [System.ArgumentNullException] -and $exStr -match 'UIElementAutomationPeer\.FromElement' -and $exStr -match 'CellAutomationValueHolder') {
+            Write-FileLog -Text "ABGEFANGENER WPF-DATAGRID-AUTOMATION-BUG (kein Absturz): $($e.Exception.Message)" -Level 'warn'
+            $e.Handled = $true
+            return
+        }
+        $msg = "UNHANDLED WPF EXCEPTION: $exStr"
         Write-FileLog -Text $msg -Level 'error'
     } catch {}
 })
