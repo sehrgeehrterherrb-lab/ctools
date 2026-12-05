@@ -639,6 +639,35 @@ if ([System.IO.File]::Exists($logoFile)) {
 $txtVersion.Text = $script:VersionInfo.Display
 $txtWorkingDir.Text = $script:WorkingDir
 
+# --- Dauerhaftes Datei-Logging (%LOCALAPPDATA%\ctools\logs\ctools-YYYY-MM-DD.log, 14 Tage Rotation) ---
+$script:LogDir = Join-Path (Join-Path $env:LOCALAPPDATA 'ctools') 'logs'
+$script:LogFilePath = Join-Path $script:LogDir ("ctools-$(Get-Date -Format 'yyyy-MM-dd').log")
+try {
+    if (-not [System.IO.Directory]::Exists($script:LogDir)) {
+        [void][System.IO.Directory]::CreateDirectory($script:LogDir)
+    }
+    $cutoff = (Get-Date).AddDays(-14)
+    foreach ($lf in (Get-ChildItem -LiteralPath $script:LogDir -Filter 'ctools-*.log' -File -ErrorAction SilentlyContinue)) {
+        if ($lf.LastWriteTime -lt $cutoff) { Remove-Item -LiteralPath $lf.FullName -Force -ErrorAction SilentlyContinue }
+    }
+} catch {}
+
+function Write-FileLog {
+    param([string]$Text, [string]$Level = 'info')
+    try {
+        $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff'
+        $lvl = switch ($Level) {
+            'ok'    { 'OK  ' }
+            'warn'  { 'WARN' }
+            'error' { 'ERR ' }
+            default { 'INFO' }
+        }
+        $mod = if ($null -ne $script:ActiveTool -and $script:ActiveTool.PSObject.Properties['Id'] -and $script:ActiveTool.Id) { [string]$script:ActiveTool.Id } else { 'host' }
+        $line = "$ts [$lvl] [$env:USERNAME/$mod] $Text`r`n"
+        [System.IO.File]::AppendAllText($script:LogFilePath, $line, [System.Text.Encoding]::UTF8)
+    } catch {}
+}
+
 # --- Hilfsfunktionen für UI ---
 function Write-AppLog {
     param([string]$Text, [string]$Level = 'info')
@@ -651,6 +680,7 @@ function Write-AppLog {
     }
     $txtLog.AppendText("$stamp $prefix $Text`r`n")
     $txtLog.ScrollToEnd()
+    Write-FileLog -Text $Text -Level $Level
 }
 
 function Set-BusyState {
@@ -813,11 +843,28 @@ function Show-SettingsDialog {
     $btnBar.Margin = New-Object System.Windows.Thickness(0, 10, 0, 0)
     [System.Windows.Controls.DockPanel]::SetDock($btnBar, 'Bottom')
 
+    $leftBtns = New-Object System.Windows.Controls.StackPanel
+    $leftBtns.Orientation = 'Horizontal'
+    [System.Windows.Controls.DockPanel]::SetDock($leftBtns, 'Left')
+
     $btnReset = New-Object System.Windows.Controls.Button
     $btnReset.Content = 'Standardwerte'
     $btnReset.Style = $window.FindResource('HeaderBtn')
-    [System.Windows.Controls.DockPanel]::SetDock($btnReset, 'Left')
-    [void]$btnBar.Children.Add($btnReset)
+    $btnReset.Margin = New-Object System.Windows.Thickness(0, 0, 6, 0)
+    [void]$leftBtns.Children.Add($btnReset)
+
+    $btnOpenLogs = New-Object System.Windows.Controls.Button
+    $btnOpenLogs.Content = 'Log-Ordner öffnen'
+    $btnOpenLogs.Style = $window.FindResource('HeaderBtn')
+    $btnOpenLogs.ToolTip = $script:LogDir
+    $btnOpenLogs.add_Click({
+        if (-not [System.IO.Directory]::Exists($script:LogDir)) {
+            [void][System.IO.Directory]::CreateDirectory($script:LogDir)
+        }
+        Start-Process -FilePath 'explorer.exe' -ArgumentList $script:LogDir
+    })
+    [void]$leftBtns.Children.Add($btnOpenLogs)
+    [void]$btnBar.Children.Add($leftBtns)
 
     $rightBtns = New-Object System.Windows.Controls.StackPanel
     $rightBtns.Orientation = 'Horizontal'
@@ -3392,6 +3439,15 @@ $window.add_ContentRendered({
         })
         $bgTimer.Start()
     }
+})
+
+# Unbehandelte WPF-UI-Fehler mit Stacktrace in die Logdatei schreiben
+$window.Dispatcher.add_UnhandledException({
+    param($s, $e)
+    try {
+        $msg = "UNHANDLED WPF EXCEPTION: $($e.Exception.ToString())"
+        Write-FileLog -Text $msg -Level 'error'
+    } catch {}
 })
 
 [void]$window.ShowDialog()
