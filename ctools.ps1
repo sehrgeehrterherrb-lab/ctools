@@ -288,6 +288,12 @@ function Load-ToolManifests {
     return $list.ToArray()
 }
 
+$script:StartupJobFile = ''
+if (-not [string]::IsNullOrWhiteSpace($TargetPath) -and (Test-Path -LiteralPath $TargetPath -PathType Leaf) -and
+    $TargetPath.EndsWith('.json', [System.StringComparison]::OrdinalIgnoreCase)) {
+    $script:StartupJobFile = $TargetPath
+}
+$script:SuppressTabActivate = $false
 $script:VersionInfo = Get-AppVersionInfo
 $script:WorkingDir = Resolve-InitialWorkingDir -InputPath $TargetPath
 $script:Tools = @(Load-ToolManifests)
@@ -308,7 +314,7 @@ $script:UpdateRunner = $null
 [xml]$xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="ctools" Height="760" Width="1240" MinHeight="560" MinWidth="920"
+        Title="ctools" Height="760" Width="1240" MinHeight="560" MinWidth="920" AllowDrop="True"
         WindowStartupLocation="CenterScreen" Background="#F4F6F9" FontFamily="Segoe UI">
     <Window.Resources>
         <Style x:Key="RibbonBtnBase" TargetType="Button">
@@ -373,6 +379,8 @@ $script:UpdateRunner = $null
                 </StackPanel>
 
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                    <Button x:Name="BtnLoadJob" Content="Auftrag…" Style="{StaticResource HeaderBtn}"
+                            Background="#0F766E" Foreground="#FFFFFF" BorderBrush="#115E59" ToolTip="Auftragsdatei (.ctools.json) laden – oder Datei/Ordner/PDF einfach ins Fenster ziehen"/>
                     <Button x:Name="BtnToggleTree" Content="Baum" Style="{StaticResource HeaderBtn}"
                             Background="#334155" Foreground="#F8FAFC" BorderBrush="#475569" ToolTip="Ordnerbaum links ein- oder ausblenden"/>
                     <Button x:Name="BtnToggleLog" Content="Konsole" Style="{StaticResource HeaderBtn}"
@@ -554,6 +562,18 @@ $script:UpdateRunner = $null
                      Background="Transparent" Foreground="#E2E8F0" BorderThickness="0" FontFamily="Consolas" FontSize="11.5"
                      TextWrapping="NoWrap"/>
         </Border>
+
+        <!-- Visuelles Drag & Drop Overlay (erscheint nur beim Darüberziehen) -->
+        <Border x:Name="DragOverlay" Grid.RowSpan="6" Background="#CC0F172A" Visibility="Collapsed" IsHitTestVisible="False">
+            <Border HorizontalAlignment="Center" VerticalAlignment="Center" Background="#FFFFFF" BorderBrush="#2563EB"
+                    BorderThickness="2" CornerRadius="10" Padding="28,18">
+                <StackPanel HorizontalAlignment="Center">
+                    <TextBlock Text="Hier ablegen" FontSize="18" FontWeight="Bold" Foreground="#1D4ED8" HorizontalAlignment="Center"/>
+                    <TextBlock Text="Auftragsdatei (.ctools.json), Ordner oder PDFs (im Sammel-PDF-Reiter)" FontSize="12.5"
+                               Foreground="#475569" Margin="0,6,0,0" HorizontalAlignment="Center"/>
+                </StackPanel>
+            </Border>
+        </Border>
     </Grid>
 </Window>
 '@
@@ -569,6 +589,8 @@ $btnBack               = $window.FindName('BtnBack')
 $btnUp                 = $window.FindName('BtnUp')
 $btnBrowse             = $window.FindName('BtnBrowse')
 $btnOpenExplorer       = $window.FindName('BtnOpenExplorer')
+$btnLoadJob            = $window.FindName('BtnLoadJob')
+$dragOverlay           = $window.FindName('DragOverlay')
 $btnToggleTree         = $window.FindName('BtnToggleTree')
 $btnToggleLog          = $window.FindName('BtnToggleLog')
 $btnSendTo             = $window.FindName('BtnSendTo')
@@ -1684,12 +1706,41 @@ function Get-SelectedTableItems {
     return $selected.ToArray()
 }
 
+function Set-ToolParamValues {
+    param($Tool, $ParamsObj)
+    if ($null -eq $Tool -or $null -eq $ParamsObj) { return }
+    if (-not $script:ToolControls.ContainsKey($Tool.Id)) { return }
+    $ctrlMap = $script:ToolControls[$Tool.Id]
+    foreach ($prop in $ParamsObj.PSObject.Properties) {
+        $k = [string]$prop.Name
+        if (-not $ctrlMap.ContainsKey($k)) { continue }
+        $ctrl = $ctrlMap[$k]
+        $val = $prop.Value
+        if ($ctrl -is [System.Windows.Controls.CheckBox]) {
+            $ctrl.IsChecked = [bool]$val
+        } elseif ($ctrl -is [System.Windows.Controls.ComboBox]) {
+            $want = [string]$val
+            for ($i = 0; $i -lt $ctrl.Items.Count; $i++) {
+                $it = $ctrl.Items[$i]
+                if ($null -ne $it -and $it.PSObject.Properties['Value'] -and [string]::Equals([string]$it.Value, $want, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $ctrl.SelectedIndex = $i; break
+                } elseif ([string]::Equals([string]$it, $want, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $ctrl.SelectedIndex = $i; break
+                }
+            }
+        } elseif ($ctrl -is [System.Windows.Controls.TextBox]) {
+            $ctrl.Text = [string]$val
+        }
+    }
+}
+
 function Invoke-ToolAction {
     param(
         $Tool,
         [string]$Action,
         [string]$ConfirmText = '',
-        [object[]]$OverrideSelectedItems = $null
+        [object[]]$OverrideSelectedItems = $null,
+        [object[]]$JobItems = $null
     )
     if ($null -ne $script:Runner -and $script:Runner.IsRunning) {
         Write-AppLog 'Es läuft bereits eine Aktion.' 'warn'
@@ -1728,6 +1779,7 @@ function Invoke-ToolAction {
         settings      = (Get-EffectiveModuleSettings -Tool $Tool)
         selectedItems = $selToSend
         allItems      = @(Get-AllTableItems)
+        jobItems      = if ($null -ne $JobItems) { @($JobItems) } else { @() }
     }
 
     $tmpFile = Join-Path ([System.IO.Path]::GetTempPath()) ("ctools_ctx_" + [Guid]::NewGuid().ToString('N') + '.json')
@@ -2219,6 +2271,7 @@ $ribbonTabs.add_SelectionChanged({
     param($sender, $e)
     # WPF-Bubbling abfangen: ComboBox-SelectionChanged im Ribbon-Inhalt darf keinen Tab-Wechsel auslösen!
     if ($e.OriginalSource -ne $ribbonTabs) { return }
+    if ($script:SuppressTabActivate) { return }
     if ($ribbonTabs.SelectedItem -is [System.Windows.Controls.TabItem]) {
         $tool = $ribbonTabs.SelectedItem.Tag
         if ($null -eq $tool -or $tool -eq $script:ActiveTool) { return }
@@ -2709,6 +2762,148 @@ function Save-UiState {
         [System.IO.File]::WriteAllText($script:UiStatePath, ($state | ConvertTo-Json), [System.Text.UTF8Encoding]::new($false))
     } catch {}
 }
+
+function Import-JobFile {
+    param([string]$JobPath)
+    if ([string]::IsNullOrWhiteSpace($JobPath) -or -not [System.IO.File]::Exists($JobPath)) {
+        Write-AppLog "Auftragsdatei nicht gefunden: $JobPath" 'error'
+        return
+    }
+    try {
+        $raw = [System.IO.File]::ReadAllText($JobPath, [System.Text.Encoding]::UTF8)
+        $job = $raw | ConvertFrom-Json
+    } catch {
+        Write-AppLog "Auftragsdatei konnte nicht gelesen werden: $($_.Exception.Message)" 'error'
+        [System.Windows.MessageBox]::Show("Ungültige Auftragsdatei:`n$JobPath`n`n$($_.Exception.Message)", 'ctools – Auftrag laden', 'OK', 'Error') | Out-Null
+        return
+    }
+
+    # 1. Ziel-Modul finden & Reiter umschalten
+    $targetTool = $script:ActiveTool
+    if ($job.PSObject.Properties['tool'] -and $job.tool) {
+        $wantId = [string]$job.tool
+        for ($i = 0; $i -lt $ribbonTabs.Items.Count; $i++) {
+            $t = $ribbonTabs.Items[$i].Tag
+            if ([string]::Equals($t.Id, $wantId, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $targetTool = $t
+                $script:SuppressTabActivate = $true
+                try {
+                    $ribbonTabs.SelectedIndex = $i
+                    $script:ActiveTool = $t
+                    $txtToolHint.Text = $t.Description
+                } finally {
+                    $script:SuppressTabActivate = $false
+                }
+                break
+            }
+        }
+    }
+    if ($null -eq $targetTool) {
+        Write-AppLog "Kein passendes Modul für Auftragsdatei gefunden." 'error'
+        return
+    }
+
+    # 2. Arbeitsverzeichnis setzen (falls im Auftrag angegeben)
+    if ($job.PSObject.Properties['workingDir'] -and $job.workingDir -and [System.IO.Directory]::Exists([string]$job.workingDir)) {
+        $oldDir = $script:WorkingDir
+        $script:WorkingDir = [string]$job.workingDir
+        Add-RecentDir -DirPath $script:WorkingDir
+        Sync-WorkingDirFolderControls -OldDir $oldDir -NewDir $script:WorkingDir
+        Update-WorkingDirBadge -DirPath $script:WorkingDir
+    }
+
+    # 3. Ribbon-Parameter vorbefüllen
+    if ($job.PSObject.Properties['params'] -and $job.params) {
+        Set-ToolParamValues -Tool $targetTool -ParamsObj $job.params
+    }
+
+    # 4. Items & Aktion ausführen
+    $jItems = if ($job.PSObject.Properties['items'] -and $job.items) { @($job.items) } else { @() }
+    $act = if ($job.PSObject.Properties['action'] -and $job.action) { [string]$job.action }
+           elseif ($jItems.Count -gt 0) { 'LoadJob' }
+           else { $targetTool.OnActivateAction }
+
+    Write-AppLog "Auftrag geladen: $([System.IO.Path]::GetFileName($JobPath)) -> Modul '$($targetTool.Title)' ($($jItems.Count) Eintrag/Einträge)" 'ok'
+    if ($act) {
+        Invoke-ToolAction -Tool $targetTool -Action $act -JobItems $jItems
+    }
+}
+
+$btnLoadJob.add_Click({
+    $dlg = New-Object System.Windows.Forms.OpenFileDialog
+    $dlg.Title = 'ctools-Auftragsdatei laden'
+    $dlg.Filter = 'ctools-Aufträge (*.ctools.json;*.json)|*.ctools.json;*.json|Alle Dateien (*.*)|*.*'
+    if ([System.IO.Directory]::Exists($script:WorkingDir)) { $dlg.InitialDirectory = $script:WorkingDir }
+    if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+        Import-JobFile -JobPath $dlg.FileName
+    }
+})
+
+# --- Globales Drag & Drop auf das gesamte ctools-Fenster ---
+$window.add_PreviewDragEnter({
+    param($s, $e)
+    if ($e.Data.GetDataPresent([System.Windows.DataFormats]::FileDrop)) {
+        $e.Effects = [System.Windows.DragDropEffects]::Copy
+        $dragOverlay.Visibility = 'Visible'
+    } else {
+        $e.Effects = [System.Windows.DragDropEffects]::None
+    }
+    $e.Handled = $true
+})
+
+$window.add_PreviewDragOver({
+    param($s, $e)
+    if ($e.Data.GetDataPresent([System.Windows.DataFormats]::FileDrop)) {
+        $e.Effects = [System.Windows.DragDropEffects]::Copy
+    } else {
+        $e.Effects = [System.Windows.DragDropEffects]::None
+    }
+    $e.Handled = $true
+})
+
+$window.add_PreviewDragLeave({
+    param($s, $e)
+    $dragOverlay.Visibility = 'Collapsed'
+})
+
+$window.add_Drop({
+    param($s, $e)
+    $dragOverlay.Visibility = 'Collapsed'
+    if (-not $e.Data.GetDataPresent([System.Windows.DataFormats]::FileDrop)) { return }
+    $dropped = @($e.Data.GetData([System.Windows.DataFormats]::FileDrop))
+    if ($dropped.Count -eq 0) { return }
+
+    # 1. Auftragsdatei (.ctools.json / .json)?
+    $jsonFile = $dropped | Where-Object { (Test-Path -LiteralPath $_ -PathType Leaf) -and $_.EndsWith('.json', [System.StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+    if ($jsonFile) {
+        Import-JobFile -JobPath $jsonFile
+        return
+    }
+
+    # 2. Im Reiter Sammel-PDF: PDF-Dateien direkt zur Liste hinzufügen!
+    $pdfFiles = @($dropped | Where-Object { (Test-Path -LiteralPath $_ -PathType Leaf) -and $_.EndsWith('.pdf', [System.StringComparison]::OrdinalIgnoreCase) })
+    if ($pdfFiles.Count -gt 0 -and $null -ne $script:ActiveTool -and $script:ActiveTool.Id -eq 'sammeldruck') {
+        $pdfItems = @($pdfFiles | ForEach-Object { @{ path = $_ } })
+        Invoke-ToolAction -Tool $script:ActiveTool -Action 'AddDroppedFiles' -JobItems $pdfItems
+        return
+    }
+
+    # 3. Ordner reingezogen → Arbeitsverzeichnis wechseln
+    $firstDir = $dropped | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -First 1
+    if ($firstDir) {
+        Set-WorkingDir -NewDir $firstDir
+        return
+    }
+
+    # 4. Sonstige Datei → in deren Elternordner wechseln
+    $firstFile = $dropped | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if ($firstFile) {
+        $parent = [System.IO.Path]::GetDirectoryName($firstFile)
+        if ($parent -and [System.IO.Directory]::Exists($parent)) {
+            Set-WorkingDir -NewDir $parent
+        }
+    }
+})
 
 $btnToggleTree.add_Click({
     Set-TreeVisibility -Visible ($treeSidebar.Visibility -ne 'Visible') -Width $script:LastTreeWidth
@@ -3429,7 +3624,9 @@ $window.add_ContentRendered({
         Initialize-FolderTree -ExpandToPath $script:WorkingDir
     }
     Write-AppLog "ctools $($script:VersionInfo.Display) gestartet. Ordner: $($script:WorkingDir)" 'info'
-    if ($ribbonTabs.Items.Count -gt 0) {
+    if (-not [string]::IsNullOrWhiteSpace($script:StartupJobFile) -and [System.IO.File]::Exists($script:StartupJobFile)) {
+        Import-JobFile -JobPath $script:StartupJobFile
+    } elseif ($ribbonTabs.Items.Count -gt 0) {
         $ribbonTabs.SelectedIndex = $startTabIndex
         $tool = $ribbonTabs.SelectedItem.Tag
         $script:ActiveTool = $tool

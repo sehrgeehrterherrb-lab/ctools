@@ -371,6 +371,75 @@ try {
             Render-State -Entries $entries.ToArray() -TargetPages $targetPages -Qpdf $qpdf
         }
 
+        'LoadJob' {
+            $jItems = @(if ($ctx.PSObject.Properties['jobItems'] -and $ctx.jobItems) { $ctx.jobItems })
+            if ($jItems.Count -eq 0) {
+                throw 'Die Auftragsdatei enthält keine Einträge unter "items".'
+            }
+            Send-Progress -1 "Lade Auftrag ($($jItems.Count) Motiv(e))…"
+            $entries = New-Object 'System.Collections.Generic.List[object]'
+            $missing = 0
+            foreach ($ji in $jItems) {
+                $fp = if ($ji.PSObject.Properties['path']) { [string]$ji.path } elseif ($ji.PSObject.Properties['Path']) { [string]$ji.Path } else { '' }
+                if ([string]::IsNullOrWhiteSpace($fp) -or -not (Test-Path -LiteralPath $fp -PathType Leaf)) {
+                    $missing++
+                    Send-Log "Datei aus Auftrag nicht gefunden (übersprungen): $fp" 'warn'
+                    continue
+                }
+                $copies = 0
+                if ($ji.PSObject.Properties['copies']) { $copies = [Math]::Max(0, [int]$ji.copies) }
+                elseif ($ji.PSObject.Properties['Copies']) { $copies = [Math]::Max(0, [int]$ji.Copies) }
+                $chk = if ($ji.PSObject.Properties['checked']) { [bool]$ji.checked } else { ($copies -gt 0) }
+
+                $meta = Get-PdfMetadata -Qpdf $qpdf -PdfPath $fp
+                $entries.Add([pscustomobject]@{
+                    Path       = $meta.Path
+                    Name       = $meta.Name
+                    Pages      = $meta.Pages
+                    Copies     = $copies
+                    FormatText = $meta.FormatText
+                    SizeText   = $meta.SizeText
+                    Bytes      = $meta.Bytes
+                    Checked    = $chk
+                })
+            }
+            $note = "Auftrag geladen: $($entries.Count) Motiv(e)"
+            if ($missing -gt 0) { $note += " ($missing nicht gefunden – siehe Log)" }
+            Send-Log $note $(if ($missing -gt 0) { 'warn' } else { 'ok' })
+            Render-State -Entries $entries.ToArray() -TargetPages $targetPages -Qpdf $qpdf -StatusNote $note
+        }
+
+        'AddDroppedFiles' {
+            $jItems = @(if ($ctx.PSObject.Properties['jobItems'] -and $ctx.jobItems) { $ctx.jobItems })
+            $entries = New-Object 'System.Collections.Generic.List[object]'
+            foreach ($x in (Convert-AllItemsToEntries -AllItems $ctx.allItems)) { [void]$entries.Add($x) }
+            $existing = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($e in $entries) { [void]$existing.Add($e.Path) }
+
+            Send-Progress -1 'Analysiere reingezogene PDFs…'
+            $added = 0
+            foreach ($ji in $jItems) {
+                $fp = if ($ji.PSObject.Properties['path']) { [string]$ji.path } else { '' }
+                if ([string]::IsNullOrWhiteSpace($fp) -or -not (Test-Path -LiteralPath $fp -PathType Leaf)) { continue }
+                if ($existing.Contains($fp)) { continue }
+                $meta = Get-PdfMetadata -Qpdf $qpdf -PdfPath $fp
+                $entries.Add([pscustomobject]@{
+                    Path       = $meta.Path
+                    Name       = $meta.Name
+                    Pages      = $meta.Pages
+                    Copies     = 0
+                    FormatText = $meta.FormatText
+                    SizeText   = $meta.SizeText
+                    Bytes      = $meta.Bytes
+                    Checked    = $true
+                })
+                [void]$existing.Add($fp)
+                $added++
+            }
+            Send-Log "$added PDF-Motiv(e) per Drag & Drop hinzugefügt." 'ok'
+            Render-State -Entries $entries.ToArray() -TargetPages $targetPages -Qpdf $qpdf -StatusNote "$added PDF(s) hinzugefügt."
+        }
+
         'ClearList' {
             Render-State -Entries @() -TargetPages $targetPages -Qpdf $qpdf -StatusNote 'Liste geleert.'
         }
