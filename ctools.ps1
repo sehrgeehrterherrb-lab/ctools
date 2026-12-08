@@ -293,7 +293,7 @@ if (-not [string]::IsNullOrWhiteSpace($TargetPath) -and (Test-Path -LiteralPath 
     $TargetPath.EndsWith('.json', [System.StringComparison]::OrdinalIgnoreCase)) {
     $script:StartupJobFile = $TargetPath
 }
-$script:SuppressTabActivate = $false
+$script:SuppressTabActivate = $true # Erst nach ContentRendered freigeben (verhindert automatischen Tab-0-Scan vor StartupJobFile!)
 $script:VersionInfo = Get-AppVersionInfo
 $script:WorkingDir = Resolve-InitialWorkingDir -InputPath $TargetPath
 $script:Tools = @(Load-ToolManifests)
@@ -2786,13 +2786,14 @@ function Import-JobFile {
             $t = $ribbonTabs.Items[$i].Tag
             if ([string]::Equals($t.Id, $wantId, [System.StringComparison]::OrdinalIgnoreCase)) {
                 $targetTool = $t
+                $prevSuppress = $script:SuppressTabActivate
                 $script:SuppressTabActivate = $true
                 try {
                     $ribbonTabs.SelectedIndex = $i
                     $script:ActiveTool = $t
                     $txtToolHint.Text = $t.Description
                 } finally {
-                    $script:SuppressTabActivate = $false
+                    $script:SuppressTabActivate = $prevSuppress
                 }
                 break
             }
@@ -2822,6 +2823,17 @@ function Import-JobFile {
     $act = if ($job.PSObject.Properties['action'] -and $job.action) { [string]$job.action }
            elseif ($jItems.Count -gt 0) { 'LoadJob' }
            else { $targetTool.OnActivateAction }
+
+    # Falls gerade noch ein anderer Scan läuft, sauber abbrechen, damit der neue Auftrag sofort startet
+    if ($null -ne $script:Runner -and $script:Runner.IsRunning) {
+        try {
+            $script:Runner.Kill()
+            $script:PollTimer.Stop()
+            $script:Runner.Dispose()
+            $script:Runner = $null
+            Set-BusyState $false
+        } catch {}
+    }
 
     Write-AppLog "Auftrag geladen: $([System.IO.Path]::GetFileName($JobPath)) -> Modul '$($targetTool.Title)' ($($jItems.Count) Eintrag/Einträge)" 'ok'
     if ($act) {
@@ -3624,18 +3636,22 @@ $window.add_ContentRendered({
         Initialize-FolderTree -ExpandToPath $script:WorkingDir
     }
     Write-AppLog "ctools $($script:VersionInfo.Display) gestartet. Ordner: $($script:WorkingDir)" 'info'
-    if (-not [string]::IsNullOrWhiteSpace($script:StartupJobFile) -and [System.IO.File]::Exists($script:StartupJobFile)) {
-        Import-JobFile -JobPath $script:StartupJobFile
-    } elseif ($ribbonTabs.Items.Count -gt 0) {
-        $ribbonTabs.SelectedIndex = $startTabIndex
-        $tool = $ribbonTabs.SelectedItem.Tag
-        $script:ActiveTool = $tool
-        $txtToolHint.Text = $tool.Description
-        if ($tool.OnActivateAction) {
-            Invoke-ToolAction -Tool $tool -Action $tool.OnActivateAction
+    try {
+        if (-not [string]::IsNullOrWhiteSpace($script:StartupJobFile) -and [System.IO.File]::Exists($script:StartupJobFile)) {
+            Import-JobFile -JobPath $script:StartupJobFile
+        } elseif ($ribbonTabs.Items.Count -gt 0) {
+            $ribbonTabs.SelectedIndex = $startTabIndex
+            $tool = $ribbonTabs.SelectedItem.Tag
+            $script:ActiveTool = $tool
+            $txtToolHint.Text = $tool.Description
+            if ($tool.OnActivateAction) {
+                Invoke-ToolAction -Tool $tool -Action $tool.OnActivateAction
+            }
+        } else {
+            Write-AppLog "Keine Module im Ordner '$($script:ToolsRoot)' gefunden." 'warn'
         }
-    } else {
-        Write-AppLog "Keine Module im Ordner '$($script:ToolsRoot)' gefunden." 'warn'
+    } finally {
+        $script:SuppressTabActivate = $false
     }
 
     # Stiller Update-Check nach dem Start (nur wenn Git-Repo vorhanden)
