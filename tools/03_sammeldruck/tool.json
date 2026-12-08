@@ -50,6 +50,15 @@
           "width": 68
         },
         {
+          "type": "file",
+          "id": "backsidePdf",
+          "label": "Rückseite (opt.):",
+          "default": "",
+          "filter": "PDF-Dateien (*.pdf)|*.pdf|Alle Dateien (*.*)|*.*",
+          "width": 165,
+          "tooltip": "Optional: Standard-Rückseiten-PDF (z. B. Lesezeichen) – wird automatisch alternierend auf jede gerade Seite (2, 4, 6, …) eingefügt"
+        },
+        {
           "type": "button",
           "id": "btnDistribute",
           "label": "Gleichmäßig verteilen",

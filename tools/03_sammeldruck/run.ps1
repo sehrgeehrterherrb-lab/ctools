@@ -154,23 +154,28 @@ function Render-State {
         $Entries = @(),
         [int]$TargetPages = 1000,
         [string]$Qpdf = '',
-        [string]$StatusNote = ''
+        [string]$StatusNote = '',
+        $BacksideMeta = $null
     )
     if ($null -eq $Entries) { $Entries = @() }
     elseif ($Entries -is [System.Collections.Generic.List[object]]) { $Entries = $Entries.ToArray() }
     elseif (-not ($Entries -is [System.Array])) { $Entries = @($Entries) }
 
+    [int]$backPages = if ($null -ne $BacksideMeta) { [Math]::Max(1, [int]$BacksideMeta.Pages) } else { 0 }
     [int]$selectedCount = 0
     [int]$plannedPages = 0
-    [long]$estimatedBytes = 0
+    [long]$estimatedBytes = if ($null -ne $BacksideMeta) { [long]$BacksideMeta.Bytes } else { 0 }
     $distinctFormats = New-Object 'System.Collections.Generic.HashSet[string]'
+    if ($null -ne $BacksideMeta -and $BacksideMeta.FormatText -and $BacksideMeta.FormatText -ne 'unbekannt') {
+        [void]$distinctFormats.Add([string]$BacksideMeta.FormatText)
+    }
     $rows = New-Object 'System.Collections.Generic.List[object]'
 
     foreach ($e in $Entries) {
         $checked = [bool]$e.Checked
         $copies = Parse-Copies $e.Copies
         $pagesPerPdf = [Math]::Max(1, [int]$e.Pages)
-        $totalPages = if ($checked) { $copies * $pagesPerPdf } else { 0 }
+        $totalPages = if ($checked) { $copies * ($pagesPerPdf + $backPages) } else { 0 }
 
         if ($checked) {
             $selectedCount++
@@ -239,13 +244,21 @@ function Render-State {
             sub   = $fmtSub
             tone  = $fmtTone
         }
-        @{
-            label = 'qpdf Engine'
-            value = if ($Qpdf) { 'Bereit' } else { 'Fehlt!' }
-            sub   = if ($Qpdf) { 'Verlustfrei · CMYK/300 dpi bleibt' } else { 'Bitte qpdf installieren' }
-            tone  = if ($Qpdf) { 'ok' } else { 'danger' }
-        }
     )
+    if ($null -ne $BacksideMeta) {
+        $stats += @{
+            label = 'Rückseite (gerade Seiten)'
+            value = $BacksideMeta.Name
+            sub   = "Alternierend (+$backPages S./Stück · $($BacksideMeta.FormatText))"
+            tone  = 'ok'
+        }
+    }
+    $stats += @{
+        label = 'qpdf Engine'
+        value = if ($Qpdf) { 'Bereit' } else { 'Fehlt!' }
+        sub   = if ($Qpdf) { 'Verlustfrei · CMYK/300 dpi bleibt' } else { 'Bitte qpdf installieren' }
+        tone  = if ($Qpdf) { 'ok' } else { 'danger' }
+    }
 
     Send-Event @{ type = 'stats'; items = $stats }
     Send-Event @{
@@ -301,6 +314,16 @@ try {
         $targetPages = [int]$ctx.params.targetPages
     }
     $includeSub = ($ctx.params -and $ctx.params.PSObject.Properties['includeSubfolders'] -and $ctx.params.includeSubfolders -eq $true)
+    $backsidePath = if ($ctx.params -and $ctx.params.PSObject.Properties['backsidePdf']) { ([string]$ctx.params.backsidePdf).Trim() } else { '' }
+    $backsideMeta = $null
+    [int]$backsidePages = 0
+    if (-not [string]::IsNullOrWhiteSpace($backsidePath)) {
+        if (-not (Test-Path -LiteralPath $backsidePath -PathType Leaf)) {
+            throw "Rückseiten-PDF wurde nicht gefunden:`n$backsidePath"
+        }
+        $backsideMeta = Get-PdfMetadata -Qpdf $qpdf -PdfPath $backsidePath
+        $backsidePages = [Math]::Max(1, [int]$backsideMeta.Pages)
+    }
 
     switch ($action) {
         'LoadFolder' {
@@ -331,7 +354,7 @@ try {
             if ($entries.Count -gt 0 -and @($entries | Where-Object { $_.Checked }).Count -eq 0) {
                 foreach ($e in $entries) { $e.Checked = $true }
             }
-            Render-State -Entries $entries.ToArray() -TargetPages $targetPages -Qpdf $qpdf
+            Render-State -Entries $entries.ToArray() -TargetPages $targetPages -Qpdf $qpdf -BacksideMeta $backsideMeta
         }
 
         'AddFiles' {
@@ -368,7 +391,7 @@ try {
                 }
                 Send-Log "$added PDF-Motiv(e) hinzugefügt." 'ok'
             }
-            Render-State -Entries $entries.ToArray() -TargetPages $targetPages -Qpdf $qpdf
+            Render-State -Entries $entries.ToArray() -TargetPages $targetPages -Qpdf $qpdf -BacksideMeta $backsideMeta
         }
 
         'LoadJob' {
@@ -406,7 +429,7 @@ try {
             $note = "Auftrag geladen: $($entries.Count) Motiv(e)"
             if ($missing -gt 0) { $note += " ($missing nicht gefunden – siehe Log)" }
             Send-Log $note $(if ($missing -gt 0) { 'warn' } else { 'ok' })
-            Render-State -Entries $entries.ToArray() -TargetPages $targetPages -Qpdf $qpdf -StatusNote $note
+            Render-State -Entries $entries.ToArray() -TargetPages $targetPages -Qpdf $qpdf -StatusNote $note -BacksideMeta $backsideMeta
         }
 
         'AddDroppedFiles' {
@@ -437,16 +460,16 @@ try {
                 $added++
             }
             Send-Log "$added PDF-Motiv(e) per Drag & Drop hinzugefügt." 'ok'
-            Render-State -Entries $entries.ToArray() -TargetPages $targetPages -Qpdf $qpdf -StatusNote "$added PDF(s) hinzugefügt."
+            Render-State -Entries $entries.ToArray() -TargetPages $targetPages -Qpdf $qpdf -StatusNote "$added PDF(s) hinzugefügt." -BacksideMeta $backsideMeta
         }
 
         'ClearList' {
-            Render-State -Entries @() -TargetPages $targetPages -Qpdf $qpdf -StatusNote 'Liste geleert.'
+            Render-State -Entries @() -TargetPages $targetPages -Qpdf $qpdf -StatusNote 'Liste geleert.' -BacksideMeta $backsideMeta
         }
 
         'CheckTotals' {
             $entries = Convert-AllItemsToEntries -AllItems $ctx.allItems
-            Render-State -Entries $entries -TargetPages $targetPages -Qpdf $qpdf
+            Render-State -Entries $entries -TargetPages $targetPages -Qpdf $qpdf -BacksideMeta $backsideMeta
         }
 
         'DistributeEvenly' {
@@ -454,13 +477,14 @@ try {
             $sel = @($entries | Where-Object { $_.Checked })
             if ($sel.Count -eq 0) { throw 'Bitte mindestens ein Motiv anhaken.' }
 
-            # Zielseiten fair auf alle angehakten Motive verteilen (inkl. Berücksichtigung von Seiten/PDF)
+            # Zielseiten fair auf alle angehakten Motive verteilen (inkl. optionaler Rückseite pro Exemplar)
             $perSlotPages = [Math]::Floor($targetPages / $sel.Count)
             $assignedPages = 0
             foreach ($e in $sel) {
-                $copies = [int][Math]::Floor($perSlotPages / $e.Pages)
+                $unitPages = $e.Pages + $backsidePages
+                $copies = [int][Math]::Floor($perSlotPages / $unitPages)
                 $e.Copies = $copies
-                $assignedPages += ($copies * $e.Pages)
+                $assignedPages += ($copies * $unitPages)
             }
             # Restseiten auffüllen, solange noch ein Motiv hineinpasst
             $remaining = $targetPages - $assignedPages
@@ -468,9 +492,10 @@ try {
             while ($remaining -gt 0 -and $progressMade) {
                 $progressMade = $false
                 foreach ($e in $sel) {
-                    if ($remaining -ge $e.Pages) {
+                    $unitPages = $e.Pages + $backsidePages
+                    if ($remaining -ge $unitPages) {
                         $e.Copies++
-                        $remaining -= $e.Pages
+                        $remaining -= $unitPages
                         $progressMade = $true
                     }
                 }
@@ -481,7 +506,7 @@ try {
             } else {
                 Send-Log "Zielseiten ($targetPages) exakt auf $($sel.Count) Motiv(e) verteilt." 'ok'
             }
-            Render-State -Entries $entries -TargetPages $targetPages -Qpdf $qpdf
+            Render-State -Entries $entries -TargetPages $targetPages -Qpdf $qpdf -BacksideMeta $backsideMeta
         }
 
         'BuildPdf' {
@@ -513,13 +538,20 @@ try {
 
             [int]$plannedPages = 0
             $formatSet = New-Object 'System.Collections.Generic.HashSet[string]'
+            if ($null -ne $backsideMeta -and $backsideMeta.FormatText -and $backsideMeta.FormatText -ne 'unbekannt') {
+                [void]$formatSet.Add([string]$backsideMeta.FormatText)
+            }
             foreach ($e in $active) {
-                $plannedPages += ($e.Copies * $e.Pages)
+                $plannedPages += ($e.Copies * ($e.Pages + $backsidePages))
                 if ($e.FormatText -and $e.FormatText -ne 'unbekannt') { [void]$formatSet.Add($e.FormatText) }
             }
 
             Send-Progress 15 "Erstelle qpdf-Auftrag ($plannedPages Seiten aus $($active.Count) Motiv(en))…"
-            Send-Log "Starte ★ print24 Sammel-PDF: $plannedPages geplante Seiten aus $($active.Count) Motiv(en) -> $outputPath" 'info'
+            if ($null -ne $backsideMeta) {
+                Send-Log "Starte ★ print24 Sammel-PDF (alternierend mit Rückseite '$($backsideMeta.Name)'): $plannedPages geplante Seiten aus $($active.Count) Motiv(en) -> $outputPath" 'info'
+            } else {
+                Send-Log "Starte ★ print24 Sammel-PDF: $plannedPages geplante Seiten aus $($active.Count) Motiv(en) -> $outputPath" 'info'
+            }
 
             # qpdf @argfile (UTF-8 ohne BOM) – umgeht das Windows-Kommandozeilenlimit
             $argFile = Join-Path ([System.IO.Path]::GetTempPath()) ('ctools_qpdf_' + [Guid]::NewGuid().ToString('N') + '.txt')
@@ -528,10 +560,22 @@ try {
                 [void]$argLines.Add('--empty')
                 [void]$argLines.Add('--object-streams=generate')
                 [void]$argLines.Add('--pages')
-                foreach ($e in $active) {
-                    [void]$argLines.Add($e.Path)
-                    $rangeParts = @('1-z') * $e.Copies
-                    [void]$argLines.Add(($rangeParts -join ','))
+                if ($null -ne $backsideMeta) {
+                    # Alternierend: ungerade Seiten = Motiv, gerade Seiten = Standard-Rückseite
+                    foreach ($e in $active) {
+                        for ($c = 0; $c -lt $e.Copies; $c++) {
+                            [void]$argLines.Add($e.Path)
+                            [void]$argLines.Add('1-z')
+                            [void]$argLines.Add($backsideMeta.Path)
+                            [void]$argLines.Add('1-z')
+                        }
+                    }
+                } else {
+                    foreach ($e in $active) {
+                        [void]$argLines.Add($e.Path)
+                        $rangeParts = @('1-z') * $e.Copies
+                        [void]$argLines.Add(($rangeParts -join ','))
+                    }
                 }
                 [void]$argLines.Add('--')
                 [void]$argLines.Add($outputPath)
@@ -570,12 +614,15 @@ try {
                 "  • Dateigröße: $(Format-Bytes $actualBytes) / max. 1,00 GB " + $(if ($sizeOk) { '[OK ✓]' } else { '[ZU GROSS! Bitte im Reiter PDF2CMYK komprimieren]' }),
                 "  • Seitenformate: " + $(if ($formatOk) { "Einheitlich ($($formatSet | Select-Object -First 1)) [OK ✓]" } else { "ACHTUNG: $($formatSet.Count) verschiedene Formate gemischt!" })
             )
+            if ($null -ne $backsideMeta) {
+                $reportLines += "  • Rückseite (gerade Seiten): $($backsideMeta.Name) [alternierend ✓]"
+            }
             $report = $reportLines -join "`r`n"
 
             $allOk = ($pagesOk -and $sizeOk -and $formatOk)
             Send-Log ("Gegenprüfung abgeschlossen: $actualPages Seiten, $(Format-Bytes $actualBytes) -> " + $(if ($allOk) { 'ALLES OK (print24-konform)' } else { 'WARNUNG: Bitte Prüfergebnis beachten!' })) $(if ($allOk) { 'ok' } else { 'warn' })
 
-            Render-State -Entries $entries -TargetPages $targetPages -Qpdf $qpdf -StatusNote "Fertig: $actualPages Seiten ($(Format-Bytes $actualBytes))"
+            Render-State -Entries $entries -TargetPages $targetPages -Qpdf $qpdf -StatusNote "Fertig: $actualPages Seiten ($(Format-Bytes $actualBytes))" -BacksideMeta $backsideMeta
             Send-Event @{
                 type  = 'message'
                 level = $(if ($allOk) { 'info' } else { 'warn' })

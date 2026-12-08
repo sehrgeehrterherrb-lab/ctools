@@ -2117,6 +2117,73 @@ function Build-RibbonForTool {
                     $paramMap[[string]$ctrlDef.id] = $tb
                     [void]$ctrlPanel.Children.Add($wrap)
                 }
+                'file' {
+                    $wrap = New-Object System.Windows.Controls.StackPanel
+                    $wrap.Orientation = 'Horizontal'
+                    $wrap.VerticalAlignment = 'Center'
+                    $wrap.Margin = New-Object System.Windows.Thickness(4, 2, 6, 2)
+                    if ($ctrlDef.PSObject.Properties['label'] -and $ctrlDef.label) {
+                        $lbl = New-Object System.Windows.Controls.TextBlock
+                        $lbl.Text = [string]$ctrlDef.label
+                        $lbl.VerticalAlignment = 'Center'
+                        $lbl.Margin = New-Object System.Windows.Thickness(0, 0, 5, 0)
+                        $lbl.FontSize = 12
+                        [void]$wrap.Children.Add($lbl)
+                    }
+                    $tb = New-Object System.Windows.Controls.TextBox
+                    $tb.Tag = 'file'
+                    $tb.Text = if ($ctrlDef.PSObject.Properties['default'] -and $ctrlDef.default) { [string]$ctrlDef.default } else { '' }
+                    $tb.Width = if ($ctrlDef.PSObject.Properties['width']) { [int]$ctrlDef.width } else { 175 }
+                    $tb.Height = 28
+                    $tb.VerticalContentAlignment = 'Center'
+                    $tb.Padding = New-Object System.Windows.Thickness(5, 0, 5, 0)
+                    if ($ctrlDef.PSObject.Properties['tooltip'] -and $ctrlDef.tooltip) { $tb.ToolTip = [string]$ctrlDef.tooltip }
+                    [void]$wrap.Children.Add($tb)
+
+                    $fileFilter = if ($ctrlDef.PSObject.Properties['filter'] -and $ctrlDef.filter) { [string]$ctrlDef.filter } else { 'Alle Dateien (*.*)|*.*' }
+                    $pickBtn = New-Object System.Windows.Controls.Button
+                    $pickBtn.Content = '…'
+                    $pickBtn.Style = $window.FindResource('HeaderBtn')
+                    $pickBtn.Width = 28
+                    $pickBtn.Height = 28
+                    $pickBtn.Padding = New-Object System.Windows.Thickness(0)
+                    $pickBtn.Margin = New-Object System.Windows.Thickness(3, 0, 0, 0)
+                    $pickBtn.ToolTip = 'Datei auswählen'
+                    $pickBtn.Tag = [pscustomobject]@{ Box = $tb; Filter = $fileFilter }
+                    $pickBtn.add_Click({
+                        param($s, $e)
+                        $st = $s.Tag
+                        $dlg = New-Object System.Windows.Forms.OpenFileDialog
+                        $dlg.Title = 'Datei auswählen'
+                        $dlg.Filter = $st.Filter
+                        $cur = $st.Box.Text.Trim()
+                        if ($cur -and [System.IO.File]::Exists($cur)) {
+                            $dlg.InitialDirectory = [System.IO.Path]::GetDirectoryName($cur)
+                            $dlg.FileName = [System.IO.Path]::GetFileName($cur)
+                        } elseif ([System.IO.Directory]::Exists($txtWorkingDir.Text.Trim())) {
+                            $dlg.InitialDirectory = $txtWorkingDir.Text.Trim()
+                        }
+                        if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+                            $st.Box.Text = $dlg.FileName
+                        }
+                    })
+                    [void]$wrap.Children.Add($pickBtn)
+
+                    $clrBtn = New-Object System.Windows.Controls.Button
+                    $clrBtn.Content = '✕'
+                    $clrBtn.Style = $window.FindResource('HeaderBtn')
+                    $clrBtn.Width = 24
+                    $clrBtn.Height = 28
+                    $clrBtn.Padding = New-Object System.Windows.Thickness(0)
+                    $clrBtn.Margin = New-Object System.Windows.Thickness(2, 0, 0, 0)
+                    $clrBtn.ToolTip = 'Feld leeren'
+                    $clrBtn.Tag = $tb
+                    $clrBtn.add_Click({ param($s, $e) $s.Tag.Text = '' })
+                    [void]$wrap.Children.Add($clrBtn)
+
+                    $paramMap[[string]$ctrlDef.id] = $tb
+                    [void]$ctrlPanel.Children.Add($wrap)
+                }
                 'select' {
                     $wrap = New-Object System.Windows.Controls.StackPanel
                     $wrap.Orientation = 'Horizontal'
