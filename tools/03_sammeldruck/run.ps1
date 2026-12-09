@@ -191,17 +191,22 @@ function Render-State {
         $rowTone = ''
         if ($checked -and $copies -gt 0) { $rowTone = 'ok' }
 
+        $artId = if ($e.PSObject.Properties['ArticleId'] -and $null -ne $e.ArticleId -and "$($e.ArticleId)" -ne '') { $e.ArticleId } else { $null }
+        $tIntern = if ($e.PSObject.Properties['TitelIntern'] -and $null -ne $e.TitelIntern) { [string]$e.TitelIntern } else { '' }
+
         $rows.Add(@{
-            Path       = [string]$e.Path
-            Name       = [string]$e.Name
-            Pages      = [string]$pagesPerPdf
-            Copies     = [string]$copies
-            TotalPages = [string]$totalPages
-            FormatText = [string]$e.FormatText
-            SizeText   = [string]$e.SizeText
-            Bytes      = [long]$e.Bytes
-            _rowTone   = $rowTone
-            _checked   = $checked
+            Path        = [string]$e.Path
+            Name        = [string]$e.Name
+            Pages       = [string]$pagesPerPdf
+            Copies      = [string]$copies
+            TotalPages  = [string]$totalPages
+            FormatText  = [string]$e.FormatText
+            SizeText    = [string]$e.SizeText
+            Bytes       = [long]$e.Bytes
+            ArticleId   = $artId
+            TitelIntern = $tIntern
+            _rowTone    = $rowTone
+            _checked    = $checked
         })
     }
 
@@ -288,18 +293,95 @@ function Convert-AllItemsToEntries {
         $r = $it.row
         $p = if ($r.PSObject.Properties['Path']) { [string]$r.Path } else { [string]$it.key }
         if (-not $p -or -not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
+        $artId = $null
+        if ($r.PSObject.Properties['ArticleId'] -and $null -ne $r.ArticleId -and "$($r.ArticleId)".Trim() -ne '') {
+            $parsedId = 0
+            if ([int]::TryParse("$($r.ArticleId)", [ref]$parsedId)) { $artId = $parsedId } else { $artId = $r.ArticleId }
+        }
+        $tIntern = if ($r.PSObject.Properties['TitelIntern'] -and $null -ne $r.TitelIntern) { [string]$r.TitelIntern } else { '' }
         $list.Add([pscustomobject]@{
-            Path       = $p
-            Name       = [string]$r.Name
-            Pages      = [Math]::Max(1, [int]$r.Pages)
-            Copies     = Parse-Copies $r.Copies
-            FormatText = [string]$r.FormatText
-            SizeText   = [string]$r.SizeText
-            Bytes      = if ($r.PSObject.Properties['Bytes']) { [long]$r.Bytes } else { (Get-Item -LiteralPath $p).Length }
-            Checked    = [bool]$it.checked
+            Path        = $p
+            Name        = [string]$r.Name
+            Pages       = [Math]::Max(1, [int]$r.Pages)
+            Copies      = Parse-Copies $r.Copies
+            FormatText  = [string]$r.FormatText
+            SizeText    = [string]$r.SizeText
+            Bytes       = if ($r.PSObject.Properties['Bytes']) { [long]$r.Bytes } else { (Get-Item -LiteralPath $p).Length }
+            ArticleId   = $artId
+            TitelIntern = $tIntern
+            Checked     = [bool]$it.checked
         })
     }
     return ,$list.ToArray()
+}
+
+function Get-OrderCategorySlug {
+    param([string]$OutputPath, [string]$WorkingDir)
+    $combined = "$OutputPath|$WorkingDir"
+    if ($combined -match 'Gru.?karten|Grusskarten') { return 'Grusskarten' }
+    if ($combined -match 'Geschenkanh.?nger|Geschenkanhaenger') { return 'Geschenkanhaenger' }
+    if ($combined -match 'Lesezeichen') { return 'Lesezeichen' }
+    $leaf = ''
+    if ($WorkingDir) { $leaf = [System.IO.Path]::GetFileName($WorkingDir.TrimEnd('\')) }
+    if (-not $leaf -and $OutputPath) { $leaf = [System.IO.Path]::GetFileNameWithoutExtension($OutputPath) }
+    $slug = $leaf -replace 'ä', 'ae' -replace 'ö', 'oe' -replace 'ü', 'ue' -replace 'ß', 'ss' -replace 'Ä', 'Ae' -replace 'Ö', 'Oe' -replace 'Ü', 'Ue'
+    $slug = ($slug -replace '[^A-Za-z0-9_-]+', '_').Trim('_')
+    if ([string]::IsNullOrWhiteSpace($slug)) { return 'Bestellung' }
+    return $slug
+}
+
+function Write-OrderManifest {
+    param(
+        [string]$InboxDir,
+        [string]$OutputPdf,
+        [string]$WorkingDir,
+        [int]$ActualPages,
+        [object[]]$ActiveEntries
+    )
+    if ([string]::IsNullOrWhiteSpace($InboxDir)) {
+        $InboxDir = 'C:\meine Projekte\shop-assistent\app\bestellungen_inbox'
+    }
+    if (-not [System.IO.Directory]::Exists($InboxDir)) {
+        [void][System.IO.Directory]::CreateDirectory($InboxDir)
+    }
+
+    $slug = Get-OrderCategorySlug -OutputPath $OutputPdf -WorkingDir $WorkingDir
+    $stamp = Get-Date -Format 'yyyy-MM-dd_HHmmss'
+    $fileName = "order_${slug}_${stamp}.order.json"
+    $fullPath = Join-Path $InboxDir $fileName
+
+    [int]$totalCopies = 0
+    $manifestItems = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($e in @($ActiveEntries)) {
+        if ([int]$e.Copies -le 0) { continue }
+        $totalCopies += [int]$e.Copies
+        $artId = if ($e.PSObject.Properties['ArticleId'] -and $null -ne $e.ArticleId -and "$($e.ArticleId)" -ne '') { $e.ArticleId } else { $null }
+        $tIntern = if ($e.PSObject.Properties['TitelIntern'] -and $null -ne $e.TitelIntern) { [string]$e.TitelIntern } else { '' }
+        $manifestItems.Add([ordered]@{
+            articleId    = $artId
+            titelIntern  = $tIntern
+            path         = [string]$e.Path
+            fileName     = [System.IO.Path]::GetFileName([string]$e.Path)
+            copies       = [int]$e.Copies
+            pagesPerCopy = [Math]::Max(1, [int]$e.Pages)
+        })
+    }
+
+    $manifest = [ordered]@{
+        schemaVersion = 1
+        source        = 'ctools.sammeldruck'
+        createdAt     = [DateTimeOffset]::Now.ToString('yyyy-MM-ddTHH:mm:sszzz')
+        outputPdf     = [string]$OutputPdf
+        workingDir    = [string]$WorkingDir
+        totalCopies   = $totalCopies
+        totalPages    = $ActualPages
+        items         = $manifestItems.ToArray()
+    }
+
+    $jsonText = $manifest | ConvertTo-Json -Depth 6
+    [System.IO.File]::WriteAllText($fullPath, $jsonText, [System.Text.UTF8Encoding]::new($false))
+    Send-Log "Bestellinfo für Shopverwaltung abgelegt: $fileName" 'ok'
+    return $fullPath
 }
 
 try {
@@ -414,16 +496,28 @@ try {
                 elseif ($ji.PSObject.Properties['Copies']) { $copies = [Math]::Max(0, [int]$ji.Copies) }
                 $chk = if ($ji.PSObject.Properties['checked']) { [bool]$ji.checked } else { ($copies -gt 0) }
 
+                $artId = $null
+                $rawArt = if ($ji.PSObject.Properties['articleId']) { $ji.articleId } elseif ($ji.PSObject.Properties['ArticleId']) { $ji.ArticleId } else { $null }
+                if ($null -ne $rawArt -and "$rawArt".Trim() -ne '') {
+                    $parsedId = 0
+                    if ([int]::TryParse("$rawArt", [ref]$parsedId)) { $artId = $parsedId } else { $artId = $rawArt }
+                }
+                $tIntern = if ($ji.PSObject.Properties['titelIntern'] -and $null -ne $ji.titelIntern) { [string]$ji.titelIntern }
+                           elseif ($ji.PSObject.Properties['TitelIntern'] -and $null -ne $ji.TitelIntern) { [string]$ji.TitelIntern }
+                           else { '' }
+
                 $meta = Get-PdfMetadata -Qpdf $qpdf -PdfPath $fp
                 $entries.Add([pscustomobject]@{
-                    Path       = $meta.Path
-                    Name       = $meta.Name
-                    Pages      = $meta.Pages
-                    Copies     = $copies
-                    FormatText = $meta.FormatText
-                    SizeText   = $meta.SizeText
-                    Bytes      = $meta.Bytes
-                    Checked    = $chk
+                    Path        = $meta.Path
+                    Name        = $meta.Name
+                    Pages       = $meta.Pages
+                    Copies      = $copies
+                    FormatText  = $meta.FormatText
+                    SizeText    = $meta.SizeText
+                    Bytes       = $meta.Bytes
+                    ArticleId   = $artId
+                    TitelIntern = $tIntern
+                    Checked     = $chk
                 })
             }
             $note = "Auftrag geladen: $($entries.Count) Motiv(e)"
@@ -617,6 +711,24 @@ try {
             if ($null -ne $backsideMeta) {
                 $reportLines += "  • Rückseite (gerade Seiten): $($backsideMeta.Name) [alternierend ✓]"
             }
+
+            # Optional: Bestellinfo (.order.json) für Shopverwaltung ablegen
+            $exportManifest = ($ctx.params -and $ctx.params.PSObject.Properties['exportOrderManifest'] -and $ctx.params.exportOrderManifest -eq $true)
+            if ($exportManifest) {
+                $inboxDir = if ($ctx.PSObject.Properties['settings'] -and $ctx.settings -and $ctx.settings.PSObject.Properties['shopInboxDir'] -and $ctx.settings.shopInboxDir) {
+                    ([string]$ctx.settings.shopInboxDir).Trim()
+                } else {
+                    'C:\meine Projekte\shop-assistent\app\bestellungen_inbox'
+                }
+                try {
+                    $writtenManifest = Write-OrderManifest -InboxDir $inboxDir -OutputPdf $outputPath -WorkingDir $workingDir -ActualPages $actualPages -ActiveEntries $active
+                    $reportLines += "  • Bestellinfo (Shopverwaltung): $([System.IO.Path]::GetFileName($writtenManifest)) [OK ✓]"
+                } catch {
+                    Send-Log "Bestellinfo für Shopverwaltung konnte nicht geschrieben werden: $($_.Exception.Message)" 'warn'
+                    $reportLines += "  • Bestellinfo (Shopverwaltung): FEHLER ($($_.Exception.Message))"
+                }
+            }
+
             $report = $reportLines -join "`r`n"
 
             $allOk = ($pagesOk -and $sizeOk -and $formatOk)

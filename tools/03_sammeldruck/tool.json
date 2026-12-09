@@ -94,6 +94,12 @@
           "width": 155
         },
         {
+          "type": "checkbox",
+          "id": "exportOrderManifest",
+          "label": "Bestellinfo für Shopverwaltung erzeugen",
+          "default": true
+        },
+        {
           "type": "button",
           "id": "btnBuild",
           "label": "Sammel-PDF erzeugen",
@@ -103,6 +109,15 @@
           "tooltip": "Erstellt die Sammel-PDF verlustfrei mit qpdf und führt die print24-Gegenprüfung aus"
         }
       ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "shopInboxDir",
+      "type": "folder",
+      "label": "Shopverwaltung Inbox-Ordner:",
+      "default": "C:\\meine Projekte\\shop-assistent\\app\\bestellungen_inbox",
+      "hint": "Zielordner, in dem nach erfolgreichem Sammel-PDF-Build die finale .order.json für die Shopverwaltung abgelegt wird."
     }
   ]
 }
