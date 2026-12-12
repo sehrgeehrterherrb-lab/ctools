@@ -501,27 +501,6 @@ function Get-BildbearbeitungRoot {
     return 'C:\Users\carme\Desktop\Bildbearbeitung'
 }
 
-function Resolve-MockupCategoryDir {
-    param([string]$ProjectDir, [string]$Category)
-    $mockupsRoot = Join-Path $ProjectDir 'Mockups'
-    [string[]]$candidates = @(switch ($Category) {
-        'Grußkarte'        { 'Karten', 'Grusskarten', 'Grußkarte', 'Grusskarte' }
-        'Geschenkanhänger' { 'Geschenkanhänger', 'Geschenanhänger' }
-        'Lesezeichen'      { 'Lesezeichen' }
-        'Kunstdruck'       { 'Kunstdrucke', 'Kunstdruck', 'Print' }
-        default            { }
-    })
-    if ($candidates.Count -eq 0) { return $mockupsRoot }
-
-    foreach ($cand in $candidates) {
-        $full = Join-Path $mockupsRoot $cand
-        if (Test-Path -LiteralPath $full -PathType Container) {
-            return $full
-        }
-    }
-    return (Join-Path $mockupsRoot $candidates[0])
-}
-
 function Resolve-SmartExportDirectory {
     param(
         [object]$ProjectMatch,
@@ -532,13 +511,14 @@ function Resolve-SmartExportDirectory {
         return ''
     }
 
-    $bildRoot  = Get-BildbearbeitungRoot -ProjectDir $ProjectMatch.ProjectDir
-    $cat       = [string]$ProjectMatch.DetectedCategory
-    $colorMode = if ($Target -and $Target.PSObject.Properties['color_mode'] -and $Target.color_mode) { ([string]$Target.color_mode).ToLowerInvariant() } else { 'srgb' }
-    $wantCmyk  = $colorMode.StartsWith('cmyk')
+    $bildRoot   = Get-BildbearbeitungRoot -ProjectDir $ProjectMatch.ProjectDir
+    $p24Root    = Join-Path $bildRoot '0 print 24 Vorlagen'
+    $cat        = [string]$ProjectMatch.DetectedCategory
+    $colorMode  = if ($Target -and $Target.PSObject.Properties['color_mode'] -and $Target.color_mode) { ([string]$Target.color_mode).ToLowerInvariant() } else { 'srgb' }
+    $targetRole = if ($Target -and $Target.PSObject.Properties['target_role'] -and $Target.target_role) { ([string]$Target.target_role).ToLowerInvariant() } else { '' }
+    $wantCmyk   = $colorMode.StartsWith('cmyk')
 
-    if ($wantCmyk) {
-        $p24Root = Join-Path $bildRoot '0 print 24 Vorlagen'
+    if ($targetRole -eq 'print24' -or $wantCmyk) {
         switch ($cat) {
             'Grußkarte'        { return (Join-Path $p24Root 'Grußkarten\cmyk\fertig') }
             'Geschenkanhänger' { return (Join-Path $p24Root 'Geschenkanhänger\cymk dateien') }
@@ -548,24 +528,25 @@ function Resolve-SmartExportDirectory {
         }
     }
 
-    if ($ProfileId -eq 'fineart_print') {
-        $kdDir = Join-Path $bildRoot '0 print 24 Vorlagen\Kunstdrucke'
-        if (Test-Path -LiteralPath (Split-Path -Parent $kdDir) -PathType Container) {
-            return $kdDir
+    if ($targetRole -eq 'ccanva_motif' -or $ProfileId -eq 'ccanva_motif_png') {
+        switch ($cat) {
+            'Grußkarte'        { return (Join-Path $p24Root 'Grußkarten\canva png (Karte ganz fertig)') }
+            'Geschenkanhänger' { return (Join-Path $p24Root 'Geschenkanhänger\canva png ganz fertig') }
+            'Lesezeichen'      { return (Join-Path $p24Root 'Lesezeichen 52x148\canva png ganz fertig') }
+            'Kunstdruck'       { return (Join-Path $p24Root 'Kunstdrucke') }
+            default            { return '' }
+        }
+    }
+
+    if ($targetRole -eq 'fineart' -or $ProfileId -eq 'fineart_print') {
+        if (Test-Path -LiteralPath $p24Root -PathType Container) {
+            return (Join-Path $p24Root 'Kunstdrucke')
         }
         return ''
     }
 
-    if ($ProfileId -eq 'freisteller_png') {
-        $canvaDir = Join-Path $bildRoot 'canva png'
-        if (Test-Path -LiteralPath $canvaDir -PathType Container) {
-            return $canvaDir
-        }
-        return ''
-    }
-
-    # Web / Social / Kontroll-JPG / Mockup-Exporte -> <projekt_ordner>\Mockups\<Kategorie>
-    return (Resolve-MockupCategoryDir -ProjectDir $ProjectMatch.ProjectDir -Category $cat)
+    # Freisteller / allgemeine sRGB-Exporte landen neben der XCF (NIEMALS in Mockups\<Kategorie>!)
+    return ''
 }
 
 function Build-AnalyzedRow {
@@ -802,14 +783,14 @@ function Build-AnalyzedRow {
                 [void]$artLines.Add("… und $($sortedArts.Count - 6) weitere Artikel")
             }
 
-            $cmykPreview = Resolve-SmartExportDirectory -ProjectMatch $proj -Target ([pscustomobject]@{ color_mode = 'cmyk_isocoated_v2'; format = 'pdf' }) -ProfileId 'print24_cmyk_pdf'
-            $mockPreview = Resolve-SmartExportDirectory -ProjectMatch $proj -Target ([pscustomobject]@{ color_mode = 'srgb'; format = 'jpg' }) -ProfileId 'social_multi'
+            $cmykPreview   = Resolve-SmartExportDirectory -ProjectMatch $proj -Target ([pscustomobject]@{ color_mode = 'cmyk_isocoated_v2'; format = 'pdf'; target_role = 'print24' }) -ProfileId 'print24_cmyk_pdf'
+            $ccanvaPreview = Resolve-SmartExportDirectory -ProjectMatch $proj -Target ([pscustomobject]@{ color_mode = 'srgb'; format = 'png'; target_role = 'ccanva_motif' }) -ProfileId 'ccanva_motif_png'
             $catLabel = if ($proj.DetectedCategory) { $proj.DetectedCategory } else { 'nicht eindeutig' }
 
             $projExplain = "Ordner: $($proj.ProjectDir) | Erkannte Kategorie: $catLabel`n" + ($artLines -join "`n")
             $autoParts = New-Object 'System.Collections.Generic.List[string]'
-            if ($cmykPreview) { [void]$autoParts.Add("★ print24 CMYK → $cmykPreview") }
-            if ($mockPreview) { [void]$autoParts.Add("Social/Mockup → $mockPreview") }
+            if ($cmykPreview)   { [void]$autoParts.Add("★ print24 CMYK → $cmykPreview") }
+            if ($ccanvaPreview) { [void]$autoParts.Add("cCanva-PNG → $ccanvaPreview") }
             if ($autoParts.Count -gt 0) {
                 $projExplain += "`nAuto-Export: " + ($autoParts -join ' | ')
             }
@@ -1475,7 +1456,7 @@ try {
     $targetPrec      = if ($p -and $p.PSObject.Properties['targetPrecision'] -and $p.targetPrecision) { [string]$p.targetPrecision } else { 'u16_non_linear' }
     $targetProf      = if ($p -and $p.PSObject.Properties['targetProfile'] -and $p.targetProfile) { [string]$p.targetProfile } else { 'keep' }
     $targetDpi       = if ($p -and $p.PSObject.Properties['targetDpi'] -and $p.targetDpi) { [double]$p.targetDpi } else { 300.0 }
-    $exportProf      = if ($p -and $p.PSObject.Properties['exportProfile'] -and $p.exportProfile) { [string]$p.exportProfile } else { 'print24_cmyk_pdf' }
+    $exportProf      = if ($p -and $p.PSObject.Properties['exportProfile'] -and $p.exportProfile) { [string]$p.exportProfile } else { 'shop_kombi_print_ccanva' }
     $exportTargetMode = if ($p -and $p.PSObject.Properties['exportTargetMode'] -and $p.exportTargetMode) { [string]$p.exportTargetMode } else { 'auto' }
     $exportDir       = if ($p -and $p.PSObject.Properties['exportDir'] -and $p.exportDir) { [string]$p.exportDir } else { '' }
     $openExpDir      = if ($p -and $p.PSObject.Properties['openExportFolder']) { ($p.openExportFolder -eq $true) } else { $true }
@@ -1631,14 +1612,14 @@ try {
             Invoke-ExportWithProfile -Paths $paths -ProfileId 'print24_cmyk_tiff' -CustomOutDir $exportDir -OpenFolder $openExpDir -TargetMode $exportTargetMode
         }
 
-        'ExportSocialPack' {
+        'ExportCcanvaPng' {
             [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
-            Invoke-ExportWithProfile -Paths $paths -ProfileId 'social_multi' -CustomOutDir $exportDir -OpenFolder $openExpDir -TargetMode $exportTargetMode
+            Invoke-ExportWithProfile -Paths $paths -ProfileId 'ccanva_motif_png' -CustomOutDir $exportDir -OpenFolder $openExpDir -TargetMode $exportTargetMode
         }
 
-        'ExportKombiPack' {
+        'ExportShopKombi' {
             [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
-            Invoke-ExportWithProfile -Paths $paths -ProfileId 'kombi_print_social' -CustomOutDir $exportDir -OpenFolder $openExpDir -TargetMode $exportTargetMode
+            Invoke-ExportWithProfile -Paths $paths -ProfileId 'shop_kombi_print_ccanva' -CustomOutDir $exportDir -OpenFolder $openExpDir -TargetMode $exportTargetMode
         }
 
         'OpenExportFolder' {

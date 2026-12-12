@@ -446,6 +446,36 @@ def export_single_target(pdb, master_img, src_path, target, job, cmyk_icc, targe
         else:
             work.merge_visible_layers(Gimp.MergeType.CLIP_TO_IMAGE)
 
+        # Optional: Beschnitt-Abzug & automatische Klappkarten-Vorderseite (nur auf Export-Kopie!)
+        trim_bleed_mm = float(target.get('trim_bleed_mm', 0) or 0)
+        auto_front_page = bool(target.get('auto_front_page', False))
+        if trim_bleed_mm > 0 or auto_front_page:
+            cur_w, cur_h = work.get_width(), work.get_height()
+            res_ok, rx, ry = work.get_resolution()
+            img_dpi = float(rx) if (res_ok and rx and rx >= 150.0) else float(target.get('dpi', 300.0) or 300.0)
+            w_mm = cur_w * 25.4 / img_dpi
+            h_mm = cur_h * 25.4 / img_dpi
+            bleed_mm = trim_bleed_mm if trim_bleed_mm > 0 else 2.0
+            bleed_px = int(round(bleed_mm / 25.4 * img_dpi))
+
+            # Offene DIN-A6-Klappkarte (214x152 mm +/- 3 mm): rechts liegt Vorderseite, links am Falz kein Beschnitt
+            if auto_front_page and abs(w_mm - 214.0) <= 3.0 and abs(h_mm - 152.0) <= 3.0:
+                crop_x = cur_w // 2
+                crop_y = bleed_px
+                crop_w = (cur_w - crop_x) - bleed_px
+                crop_h = cur_h - 2 * bleed_px
+                if crop_w > 100 and crop_h > 100:
+                    work.crop(crop_w, crop_h, crop_x, crop_y)
+                    emit_log(f"  Klappkarte Vorderseite & {bleed_mm:g} mm Beschnitt entfernt: {cur_w}×{cur_h} → {crop_w}×{crop_h} px", 'info')
+            elif trim_bleed_mm > 0 and bleed_px > 0:
+                crop_x = bleed_px
+                crop_y = bleed_px
+                crop_w = cur_w - 2 * bleed_px
+                crop_h = cur_h - 2 * bleed_px
+                if crop_w > 100 and crop_h > 100:
+                    work.crop(crop_w, crop_h, crop_x, crop_y)
+                    emit_log(f"  Beschnitt {bleed_mm:g} mm entfernt: {cur_w}×{cur_h} → {crop_w}×{crop_h} px", 'info')
+
         # Proportional scaling (only downscale)
         max_side = int(target.get('max_long_side', 0) or 0)
         if max_side > 0:

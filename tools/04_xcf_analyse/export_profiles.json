@@ -1,6 +1,34 @@
 {
   "profiles": [
     {
+      "id": "shop_kombi_print_ccanva",
+      "label": "★ Shop-Kombi: print24 CMYK-PDF + cCanva-PNG",
+      "description": "Öffnet die Druck-XCF einmal und erzeugt gleichzeitig die druckfertige ★ print24 CMYK-PDF (ISO Coated v2, 8-Bit, 300 dpi, mit Beschnitt) sowie das fertige cCanva-Motiv-PNG (sRGB, 2 mm Beschnitt automatisch entfernt, bei offenen Klappkarten automatisch nur die Vorderseite).",
+      "targets": [
+        {
+          "suffix": "_print24_cmyk",
+          "format": "pdf",
+          "dpi": 300,
+          "bit_depth": 8,
+          "flatten": true,
+          "color_mode": "cmyk_isocoated_v2",
+          "render_intent": "relative",
+          "target_role": "print24"
+        },
+        {
+          "suffix": "_ccanva",
+          "format": "png",
+          "dpi": 300,
+          "bit_depth": 8,
+          "flatten": true,
+          "color_mode": "srgb",
+          "target_role": "ccanva_motif",
+          "trim_bleed_mm": 2,
+          "auto_front_page": true
+        }
+      ]
+    },
+    {
       "id": "print24_cmyk_pdf",
       "label": "★ print24 CMYK-PDF (ISO Coated v2, 8-Bit, 300 dpi)",
       "description": "Druckfertiges 4/4-CMYK-PDF (GIMP → Ghostscript mit ISO Coated v2, Flate verlustfrei, Schriften in Pfade, 300 dpi) – direkt bereit für Sammeldruck & ★ print24.",
@@ -12,127 +40,32 @@
           "bit_depth": 8,
           "flatten": true,
           "color_mode": "cmyk_isocoated_v2",
-          "render_intent": "relative"
+          "render_intent": "relative",
+          "target_role": "print24"
         }
       ]
     },
     {
-      "id": "print24_pdf_jpg",
-      "label": "★ print24 CMYK-PDF + Kontroll-JPG (8-Bit, 300 dpi)",
-      "description": "Erzeugt ein druckfertiges CMYK-PDF (ISO Coated v2, 300 dpi) plus ein kompaktes Kontroll-JPG (sRGB).",
+      "id": "ccanva_motif_png",
+      "label": "cCanva-Motiv-PNG (sRGB, ohne Beschnitt)",
+      "description": "Erzeugt das fertige Motiv-PNG für das cCanva Mockup-Studio (8-Bit sRGB, 300 dpi, 2 mm Beschnitt automatisch entfernt, bei offenen Klappkarten automatisch nur die Vorderseite).",
       "targets": [
         {
-          "suffix": "_print24_cmyk",
-          "format": "pdf",
-          "dpi": 300,
-          "bit_depth": 8,
-          "flatten": true,
-          "color_mode": "cmyk_isocoated_v2",
-          "render_intent": "relative"
-        },
-        {
-          "suffix": "_kontrolle",
-          "format": "jpg",
-          "max_long_side": 1600,
-          "dpi": 150,
-          "bit_depth": 8,
-          "flatten": true,
-          "color_mode": "srgb",
-          "quality": 90
-        }
-      ]
-    },
-    {
-      "id": "kombi_print_social",
-      "label": "Kombi-Paket: ★ print24 CMYK-PDF + Social JPG & WebP",
-      "description": "Öffnet die XCF einmal und exportiert gleichzeitig das druckfertige ★ print24 CMYK-PDF (ISO Coated v2, 8-Bit, 300 dpi) sowie Social-Media-Versionen (JPG 2048 px + WebP 1080 px in sRGB).",
-      "targets": [
-        {
-          "suffix": "_print24_cmyk",
-          "format": "pdf",
-          "dpi": 300,
-          "bit_depth": 8,
-          "flatten": true,
-          "color_mode": "cmyk_isocoated_v2",
-          "render_intent": "relative"
-        },
-        {
-          "suffix": "_social_2048",
-          "format": "jpg",
-          "max_long_side": 2048,
-          "dpi": 72,
-          "bit_depth": 8,
-          "flatten": true,
-          "color_mode": "srgb",
-          "quality": 92
-        },
-        {
-          "suffix": "_web_1080",
-          "format": "webp",
-          "max_long_side": 1080,
-          "dpi": 72,
-          "bit_depth": 8,
-          "flatten": true,
-          "color_mode": "srgb",
-          "quality": 88
-        }
-      ]
-    },
-    {
-      "id": "print24_cmyk_tiff",
-      "label": "★ print24 Druckerei: CMYK-TIFF (ISO Coated v2, 8-Bit, 300 dpi)",
-      "description": "Druckfertiges CMYK-TIFF (LZW verlustfrei, 8-Bit, 300 dpi, eingebettetes ISO Coated v2 Profil) gemäß ★ print24 Vorgaben.",
-      "targets": [
-        {
-          "suffix": "_print24_cmyk",
-          "format": "tiff",
-          "dpi": 300,
-          "bit_depth": 8,
-          "flatten": true,
-          "color_mode": "cmyk_isocoated_v2",
-          "tiff_compression": "lzw"
-        }
-      ]
-    },
-    {
-      "id": "social_multi",
-      "label": "Social-Media Multi-Pack (JPG 2048 px + WebP 1080 px + PNG transparent)",
-      "description": "Exportiert in einem Rutsch Feed-JPG (2048 px), kompaktes WebP (1080 px) und transparentes PNG (2048 px) in sRGB.",
-      "targets": [
-        {
-          "suffix": "_feed_2048",
-          "format": "jpg",
-          "max_long_side": 2048,
-          "dpi": 72,
-          "bit_depth": 8,
-          "flatten": true,
-          "color_mode": "srgb",
-          "quality": 92
-        },
-        {
-          "suffix": "_web_1080",
-          "format": "webp",
-          "max_long_side": 1080,
-          "dpi": 72,
-          "bit_depth": 8,
-          "flatten": true,
-          "color_mode": "srgb",
-          "quality": 88
-        },
-        {
-          "suffix": "_transparent_2048",
+          "suffix": "_ccanva",
           "format": "png",
-          "max_long_side": 2048,
-          "dpi": 72,
+          "dpi": 300,
           "bit_depth": 8,
-          "flatten": false,
-          "color_mode": "srgb"
+          "flatten": true,
+          "color_mode": "srgb",
+          "target_role": "ccanva_motif",
+          "trim_bleed_mm": 2,
+          "auto_front_page": true
         }
       ]
     },
     {
       "id": "fineart_print",
-      "label": "Rahmen-Print / Fine-Art (16-Bit TIFF LZW + PNG, 300 dpi, sRGB)",
+      "label": "Fine-Art Kunstdruck (16-Bit TIFF LZW + PNG, 300 dpi, sRGB)",
       "description": "Hochwertiger Kunstdruck-Export zum Rahmen: volle Auflösung, 16-Bit Farbtiefe ohne Tonwertabrisse, 300 dpi.",
       "targets": [
         {
@@ -142,7 +75,8 @@
           "bit_depth": 16,
           "flatten": true,
           "color_mode": "srgb",
-          "tiff_compression": "lzw"
+          "tiff_compression": "lzw",
+          "target_role": "fineart"
         },
         {
           "suffix": "_fineart_16bit",
@@ -150,14 +84,15 @@
           "dpi": 300,
           "bit_depth": 16,
           "flatten": false,
-          "color_mode": "srgb"
+          "color_mode": "srgb",
+          "target_role": "fineart"
         }
       ]
     },
     {
       "id": "freisteller_png",
-      "label": "Freisteller / Merch / RedBubble (PNG + WebP Lossless transparent)",
-      "description": "Exportiert freigestellte Motive mit vollem Alphakanal (Transparenz) in Originalauflösung als PNG und verlustfreies WebP.",
+      "label": "Freisteller / Merch (PNG transparent)",
+      "description": "Exportiert freigestellte Motive mit vollem Alphakanal (Transparenz) in Originalauflösung als 8-Bit sRGB-PNG direkt neben die XCF.",
       "targets": [
         {
           "suffix": "_freigestellt",
@@ -165,16 +100,25 @@
           "dpi": 300,
           "bit_depth": 8,
           "flatten": false,
-          "color_mode": "srgb"
-        },
+          "color_mode": "srgb",
+          "target_role": "freisteller"
+        }
+      ]
+    },
+    {
+      "id": "print24_cmyk_tiff",
+      "label": "★ print24 CMYK-TIFF (Notfall-Fallback, ISO v2, 8-Bit, 300 dpi)",
+      "description": "Druckfertiges CMYK-TIFF (LZW verlustfrei, 8-Bit, 300 dpi, eingebettetes ISO Coated v2 Profil) als Fallback für ★ print24.",
+      "targets": [
         {
-          "suffix": "_freigestellt",
-          "format": "webp",
+          "suffix": "_print24_cmyk",
+          "format": "tiff",
           "dpi": 300,
           "bit_depth": 8,
-          "flatten": false,
-          "color_mode": "srgb",
-          "webp_lossless": true
+          "flatten": true,
+          "color_mode": "cmyk_isocoated_v2",
+          "tiff_compression": "lzw",
+          "target_role": "print24"
         }
       ]
     }
