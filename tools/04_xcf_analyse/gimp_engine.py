@@ -410,11 +410,17 @@ def run_modify_xcf(job):
     }
 
 
-def export_single_target(pdb, master_img, src_path, target, job, cmyk_icc):
+def export_single_target(pdb, master_img, src_path, target, job, cmyk_icc, target_idx=0):
     fmt = str(target.get('format', 'png')).lower().strip('.')
     suffix = str(target.get('suffix', ''))
     subfolder = str(target.get('subfolder', '') or '').strip('/\\')
-    custom_out = str(job.get('custom_output_dir', '') or '').strip()
+    target_out = str(target.get('output_dir', '') or '').strip()
+    if not target_out:
+        ft_map = job.get('file_target_dirs') or {}
+        per_file = ft_map.get(src_path) or ft_map.get(src_path.lower())
+        if isinstance(per_file, list) and target_idx < len(per_file):
+            target_out = str(per_file[target_idx] or '').strip()
+    custom_out = target_out if target_out else str(job.get('custom_output_dir', '') or '').strip()
     allow_overwrite = bool(job.get('overwrite_exports', False))
 
     base_root = custom_out if custom_out else os.path.dirname(src_path)
@@ -620,8 +626,8 @@ def run_export_profile(job):
         try:
             img = Gimp.file_load(Gimp.RunMode.NONINTERACTIVE, Gio.File.new_for_path(src_path))
             made = []
-            for tgt in targets:
-                out_p = export_single_target(pdb, img, src_path, tgt, job, cmyk_icc)
+            for t_idx, tgt in enumerate(targets):
+                out_p = export_single_target(pdb, img, src_path, tgt, job, cmyk_icc, target_idx=t_idx)
                 made.append(os.path.basename(out_p))
                 exported_paths.append(out_p)
             ok_files += 1

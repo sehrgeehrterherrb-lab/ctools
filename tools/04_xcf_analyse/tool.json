@@ -190,6 +190,17 @@
           ]
         },
         {
+          "type": "select",
+          "id": "exportTargetMode",
+          "label": "Ziel:",
+          "width": 175,
+          "default": "auto",
+          "options": [
+            { "value": "auto",        "label": "Auto (Projekt-Ordner)" },
+            { "value": "next_to_xcf", "label": "Neben der XCF" }
+          ]
+        },
+        {
           "type": "checkbox",
           "id": "openExportFolder",
           "label": "Ordner öffnen",
@@ -202,7 +213,7 @@
           "action": "ExportBatch",
           "style": "accent",
           "requiresSelection": true,
-          "tooltip": "Öffnet jede ausgewählte XCF einmal in GIMP Console und exportiert alle Zielformate direkt neben die XCF",
+          "tooltip": "Öffnet jede ausgewählte XCF einmal in GIMP Console und exportiert alle Zielformate (bei Projekt-XCFs automatisch in den passenden print24-/Mockup-Ordner, sonst direkt neben die XCF)",
           "confirm": "Ausgewählte XCF-Dateien mit dem gewählten Export-Profil exportieren?"
         }
       ]

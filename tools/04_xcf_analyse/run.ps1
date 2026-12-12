@@ -300,7 +300,7 @@ function Find-GhostscriptExe {
 function Get-Print24FormatInfo {
     param([int]$WidthPx, [int]$HeightPx, [double]$DpiX, [bool]$HasResolution)
     if ($WidthPx -le 0 -or $HeightPx -le 0) {
-        return [pscustomobject]@{ Text = ''; MatchName = '' }
+        return [pscustomobject]@{ Text = ''; MatchName = ''; CategoryHint = '' }
     }
     $wMm300 = [Math]::Round($WidthPx * 25.4 / 300.0, 1)
     $hMm300 = [Math]::Round($HeightPx * 25.4 / 300.0, 1)
@@ -308,16 +308,22 @@ function Get-Print24FormatInfo {
     $shortSide = [Math]::Min($wMm300, $hMm300)
 
     $matchName = ''
+    $catHint = ''
     if ([Math]::Abs($longSide - 214) -le 2.5 -and [Math]::Abs($shortSide - 152) -le 2.5) {
         $matchName = '★ print24 Klappkarte A6 offen (inkl. 2 mm Beschnitt)'
+        $catHint = 'Grußkarte'
     } elseif ([Math]::Abs($longSide - 152) -le 2.5 -and [Math]::Abs($shortSide - 109) -le 2.5) {
         $matchName = '★ print24 Postkarte / Klappkarte A6 geschlossen (inkl. 2 mm Beschnitt)'
+        $catHint = 'Grußkarte'
     } elseif ([Math]::Abs($longSide - 152) -le 2.5 -and [Math]::Abs($shortSide - 56) -le 2.5) {
         $matchName = '★ print24 Lesezeichen 52×148 mm (inkl. 2 mm Beschnitt)'
+        $catHint = 'Lesezeichen'
     } elseif ([Math]::Abs($longSide - 89) -le 2.0 -and [Math]::Abs($shortSide - 59) -le 2.0) {
         $matchName = '★ print24 Geschenkanhänger 85×55 mm (inkl. 2 mm Beschnitt)'
+        $catHint = 'Geschenkanhänger'
     } elseif ([Math]::Abs($longSide - 46) -le 2.0 -and [Math]::Abs($shortSide - 46) -le 2.0) {
         $matchName = '★ print24 Geschenkanhänger Ø 42 mm (inkl. 2 mm Beschnitt)'
+        $catHint = 'Geschenkanhänger'
     }
 
     $dpiInfo = if ($HasResolution) { "$([Math]::Round($DpiX, 0)) dpi gespeichert" } else { 'Standard 72 dpi (kein DPI-Tag)' }
@@ -325,11 +331,245 @@ function Get-Print24FormatInfo {
     if ($matchName) {
         $txt += " — passt exakt zu $matchName!"
     }
-    return [pscustomobject]@{ Text = $txt; MatchName = $matchName }
+    return [pscustomobject]@{ Text = $txt; MatchName = $matchName; CategoryHint = $catHint }
+}
+
+function Load-ShopProjectIndex {
+    $empty = @{
+        Available     = $false
+        ProjectsByDir = @{}
+        SortedDirs    = [string[]]@()
+        ArticleCount  = 0
+    }
+
+    $shopAppDir = 'C:\meine Projekte\shop-assistent\app'
+    $dbPath     = Join-Path $shopAppDir 'shop_bestand.db'
+    $dbMjsPath  = Join-Path $shopAppDir 'db.mjs'
+    if (-not (Test-Path -LiteralPath $dbPath -PathType Leaf) -or -not (Test-Path -LiteralPath $dbMjsPath -PathType Leaf)) {
+        return $empty
+    }
+
+    $nodeCmd = Get-Command 'node' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $nodeCmd -or -not $nodeCmd.Source) {
+        return $empty
+    }
+
+    try {
+        $dbUri = ([System.Uri]$dbMjsPath).AbsoluteUri
+        $jsCode = "import { listArticles } from '$dbUri'; const rows = listArticles().map(a => ({ id: a.id, status: a.status || 'aktiv', kategorie: a.kategorie || '', titel_intern: a.titel_intern || '', projekt_ordner: a.projekt_ordner || '', motif_id: a.motif_id || '', motif_name: a.motif_name || '', pdf_pfad: a.pdf_pfad || '', pdf_vorhanden: !!a.pdf_vorhanden, ist: a.ist_bestand, soll: a.soll_bestand, etsy_state: a.etsy_state || '' })); process.stdout.write(JSON.stringify(rows));"
+
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $nodeCmd.Source
+        $psi.Arguments = "--input-type=module -e `"$jsCode`""
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+        $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+        $psi.CreateNoWindow = $true
+
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo = $psi
+        [void]$proc.Start()
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit(8000)) {
+            try { $proc.Kill() } catch {}
+            return $empty
+        }
+        $rawJson = $stdoutTask.GetAwaiter().GetResult()
+        $null = $stderrTask.GetAwaiter().GetResult()
+        if ($proc.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($rawJson)) {
+            return $empty
+        }
+
+        $items = $rawJson | ConvertFrom-Json
+        $byDir = @{}
+        $artCount = 0
+        foreach ($it in @($items)) {
+            $artCount++
+            $pDir = [string]$it.projekt_ordner
+            if ([string]::IsNullOrWhiteSpace($pDir)) { continue }
+            $norm = $pDir.Trim().Replace('/', '\').TrimEnd('\').ToLowerInvariant()
+            if (-not $norm) { continue }
+            if (-not $byDir.ContainsKey($norm)) {
+                $byDir[$norm] = New-Object 'System.Collections.Generic.List[object]'
+            }
+            [void]$byDir[$norm].Add($it)
+        }
+
+        $sortedKeys = @($byDir.Keys | Sort-Object { $_.Length } -Descending)
+        return @{
+            Available     = $true
+            ProjectsByDir = $byDir
+            SortedDirs    = [string[]]$sortedKeys
+            ArticleCount  = $artCount
+        }
+    } catch {
+        return $empty
+    }
+}
+
+function Resolve-XcfProjectMatch {
+    param(
+        [string]$XcfPath,
+        [hashtable]$ShopIndex,
+        [string]$Print24CategoryHint = ''
+    )
+
+    if (-not $ShopIndex -or (-not $ShopIndex.Available) -or $ShopIndex.SortedDirs.Count -eq 0 -or [string]::IsNullOrWhiteSpace($XcfPath)) {
+        return [pscustomobject]@{
+            Matched          = $false
+            MotifId          = ''
+            MotifName        = ''
+            ProjectDir       = ''
+            Articles         = @()
+            DetectedCategory = $Print24CategoryHint
+        }
+    }
+
+    $xcfDir = (Split-Path -Parent $XcfPath).Trim().Replace('/', '\').TrimEnd('\')
+    $xcfDirNorm = $xcfDir.ToLowerInvariant()
+
+    $matchedKey = ''
+    foreach ($projKey in $ShopIndex.SortedDirs) {
+        if ($xcfDirNorm -eq $projKey -or $xcfDirNorm.StartsWith($projKey + '\')) {
+            $matchedKey = $projKey
+            break
+        }
+    }
+
+    if (-not $matchedKey) {
+        return [pscustomobject]@{
+            Matched          = $false
+            MotifId          = ''
+            MotifName        = ''
+            ProjectDir       = ''
+            Articles         = @()
+            DetectedCategory = $Print24CategoryHint
+        }
+    }
+
+    $articles = $ShopIndex.ProjectsByDir[$matchedKey].ToArray()
+    $first = $articles[0]
+    $projDir = ([string]$first.projekt_ordner).Trim().Replace('/', '\').TrimEnd('\')
+    $motifId = [string]$first.motif_id
+    $motifName = [string]$first.motif_name
+    if (-not $motifName) { $motifName = Split-Path -Leaf $projDir }
+
+    # Kategorie-Erkennung für diese konkrete XCF:
+    # 1. ★ print24 Pixelmaße, 2. Dateiname/Unterordner, 3. Artikel-Kategorie(n) des Projekts
+    $detectedCat = $Print24CategoryHint
+    if (-not $detectedCat) {
+        $relName = $XcfPath.Substring($projDir.Length).ToLowerInvariant()
+        if ($relName -match 'lesezeichen') {
+            $detectedCat = 'Lesezeichen'
+        } elseif ($relName -match 'geschenkanh|geschenanh|anhänger|anhaenger') {
+            $detectedCat = 'Geschenkanhänger'
+        } elseif ($relName -match 'kunstdruck|fineart|poster') {
+            $detectedCat = 'Kunstdruck'
+        } elseif ($relName -match 'klappkarte|grußkarte|grusskarte|postkarte|karte') {
+            $detectedCat = 'Grußkarte'
+        }
+    }
+    if (-not $detectedCat) {
+        $uniqueCats = @($articles | ForEach-Object { [string]$_.kategorie } | Where-Object { $_ } | Select-Object -Unique)
+        if ($uniqueCats.Count -eq 1) {
+            $detectedCat = $uniqueCats[0]
+        } elseif ($uniqueCats -contains 'Grußkarte') {
+            $detectedCat = 'Grußkarte'
+        } elseif ($uniqueCats.Count -gt 0) {
+            $detectedCat = $uniqueCats[0]
+        }
+    }
+
+    return [pscustomobject]@{
+        Matched          = $true
+        MotifId          = $motifId
+        MotifName        = $motifName
+        ProjectDir       = $projDir
+        Articles         = $articles
+        DetectedCategory = $detectedCat
+    }
+}
+
+function Get-BildbearbeitungRoot {
+    param([string]$ProjectDir)
+    if ($ProjectDir -match '^(.*?)\\1 Karten_Dateien(?:\\|$)') {
+        return $Matches[1]
+    }
+    return 'C:\Users\carme\Desktop\Bildbearbeitung'
+}
+
+function Resolve-MockupCategoryDir {
+    param([string]$ProjectDir, [string]$Category)
+    $mockupsRoot = Join-Path $ProjectDir 'Mockups'
+    $candidates = switch ($Category) {
+        'Grußkarte'        { @('Karten', 'Grusskarten', 'Grußkarte', 'Grusskarte') }
+        'Geschenkanhänger' { @('Geschenkanhänger', 'Geschenanhänger') }
+        'Lesezeichen'      { @('Lesezeichen') }
+        'Kunstdruck'       { @('Kunstdrucke', 'Kunstdruck', 'Print') }
+        default            { @() }
+    }
+    if ($candidates.Count -eq 0) { return $mockupsRoot }
+
+    foreach ($cand in $candidates) {
+        $full = Join-Path $mockupsRoot $cand
+        if (Test-Path -LiteralPath $full -PathType Container) {
+            return $full
+        }
+    }
+    return (Join-Path $mockupsRoot $candidates[0])
+}
+
+function Resolve-SmartExportDirectory {
+    param(
+        [object]$ProjectMatch,
+        [object]$Target,
+        [string]$ProfileId
+    )
+    if (-not $ProjectMatch -or (-not $ProjectMatch.Matched)) {
+        return ''
+    }
+
+    $bildRoot  = Get-BildbearbeitungRoot -ProjectDir $ProjectMatch.ProjectDir
+    $cat       = [string]$ProjectMatch.DetectedCategory
+    $colorMode = if ($Target -and $Target.PSObject.Properties['color_mode'] -and $Target.color_mode) { ([string]$Target.color_mode).ToLowerInvariant() } else { 'srgb' }
+    $wantCmyk  = $colorMode.StartsWith('cmyk')
+
+    if ($wantCmyk) {
+        $p24Root = Join-Path $bildRoot '0 print 24 Vorlagen'
+        switch ($cat) {
+            'Grußkarte'        { return (Join-Path $p24Root 'Grußkarten\cmyk\fertig') }
+            'Geschenkanhänger' { return (Join-Path $p24Root 'Geschenkanhänger\cymk dateien') }
+            'Lesezeichen'      { return (Join-Path $p24Root 'Lesezeichen 52x148\cymk dateien') }
+            'Kunstdruck'       { return (Join-Path $p24Root 'Kunstdrucke') }
+            default            { return '' }
+        }
+    }
+
+    if ($ProfileId -eq 'fineart_print') {
+        $kdDir = Join-Path $bildRoot '0 print 24 Vorlagen\Kunstdrucke'
+        if (Test-Path -LiteralPath (Split-Path -Parent $kdDir) -PathType Container) {
+            return $kdDir
+        }
+        return ''
+    }
+
+    if ($ProfileId -eq 'freisteller_png') {
+        $canvaDir = Join-Path $bildRoot 'canva png'
+        if (Test-Path -LiteralPath $canvaDir -PathType Container) {
+            return $canvaDir
+        }
+        return ''
+    }
+
+    # Web / Social / Kontroll-JPG / Mockup-Exporte -> <projekt_ordner>\Mockups\<Kategorie>
+    return (Resolve-MockupCategoryDir -ProjectDir $ProjectMatch.ProjectDir -Category $cat)
 }
 
 function Build-AnalyzedRow {
-    param([object]$Info, [bool]$FromCache = $false)
+    param([object]$Info, [bool]$FromCache = $false, [hashtable]$ShopIndex = $null)
 
     $detailItems = New-Object 'System.Collections.Generic.List[object]'
     $badges = New-Object 'System.Collections.Generic.List[string]'
@@ -546,6 +786,50 @@ function Build-AnalyzedRow {
         })
     }
 
+    # 6. Shop-Projekt & automatische Export-Zielordner (DATENSTRUKTUR_UND_VERZEICHNISLOGIK.md)
+    if ($ShopIndex -and $ShopIndex.Available) {
+        $proj = Resolve-XcfProjectMatch -XcfPath $Info.Path -ShopIndex $ShopIndex -Print24CategoryHint $p24.CategoryHint
+        if ($proj.Matched) {
+            $artLines = New-Object 'System.Collections.Generic.List[string]'
+            $sortedArts = @($proj.Articles | Sort-Object kategorie, titel_intern)
+            $missingPdfCount = @($sortedArts | Where-Object { -not $_.pdf_vorhanden }).Count
+            foreach ($art in ($sortedArts | Select-Object -First 6)) {
+                $pdfTag = if ($art.pdf_vorhanden) { '✓ CMYK-PDF' } else { '✗ PDF fehlt' }
+                $stockTag = if ($null -ne $art.ist -and $null -ne $art.soll) { ", Bestand $($art.ist)/$($art.soll)" } else { '' }
+                [void]$artLines.Add("• $($art.kategorie): $($art.titel_intern) [$pdfTag$stockTag]")
+            }
+            if ($sortedArts.Count -gt 6) {
+                [void]$artLines.Add("… und $($sortedArts.Count - 6) weitere Artikel")
+            }
+
+            $cmykPreview = Resolve-SmartExportDirectory -ProjectMatch $proj -Target ([pscustomobject]@{ color_mode = 'cmyk_isocoated_v2'; format = 'pdf' }) -ProfileId 'print24_cmyk_pdf'
+            $mockPreview = Resolve-SmartExportDirectory -ProjectMatch $proj -Target ([pscustomobject]@{ color_mode = 'srgb'; format = 'jpg' }) -ProfileId 'social_multi'
+            $catLabel = if ($proj.DetectedCategory) { $proj.DetectedCategory } else { 'nicht eindeutig' }
+
+            $projExplain = "Ordner: $($proj.ProjectDir) | Erkannte Kategorie: $catLabel`n" + ($artLines -join "`n")
+            $autoParts = New-Object 'System.Collections.Generic.List[string]'
+            if ($cmykPreview) { [void]$autoParts.Add("★ print24 CMYK → $cmykPreview") }
+            if ($mockPreview) { [void]$autoParts.Add("Social/Mockup → $mockPreview") }
+            if ($autoParts.Count -gt 0) {
+                $projExplain += "`nAuto-Export: " + ($autoParts -join ' | ')
+            }
+
+            $detailItems.Add(@{
+                label   = 'Shop-Projekt'
+                value   = "$($proj.MotifName) (#$($proj.MotifId)) · $($sortedArts.Count) Artikel"
+                tone    = $(if ($missingPdfCount -gt 0) { 'warn' } else { 'ok' })
+                explain = $projExplain
+            })
+        } else {
+            $detailItems.Add(@{
+                label   = 'Shop-Projekt'
+                value   = 'Kein Projekt zugeordnet'
+                tone    = 'normal'
+                explain = 'Diese XCF gehört zu keinem bekannten Projektordner in shop_bestand.db – alle Standard-Logiken & Export direkt neben die XCF bleiben wie gewohnt.'
+            })
+        }
+    }
+
     $rating = if ($badges.Count -gt 0) {
         $badges -join ' · '
     } elseif ($Info.IsGz -or $Info.CompressionCode -eq 2) {
@@ -662,6 +946,7 @@ function Invoke-ScanXcf {
     [int]$countWarn = 0
 
     $gzCache = Load-GzCache
+    $shopIndex = Load-ShopProjectIndex
     $built = New-Object 'System.Collections.Generic.List[object]'
     foreach ($inf in ($rawInfos | Sort-Object FileSize -Descending)) {
         $totalBytes += $inf.FileSize
@@ -669,7 +954,7 @@ function Invoke-ScanXcf {
         if ($inf.IsValid -and ((-not $inf.LayersInspected) -or (-not $inf.EmptyLayersChecked))) {
             $cacheHit = Apply-GzCacheToInfo -Info $inf -Cache $gzCache
         }
-        $b = Build-AnalyzedRow -Info $inf -FromCache $cacheHit
+        $b = Build-AnalyzedRow -Info $inf -FromCache $cacheHit -ShopIndex $shopIndex
         [void]$built.Add($b.Row)
         if ($b.Is32Bit)     { $count32++ }
         if ($b.IsOversized) { $countOver++ }
@@ -997,7 +1282,8 @@ function Invoke-ExportWithProfile {
         [string[]]$Paths,
         [string]$ProfileId,
         [string]$CustomOutDir,
-        [bool]$OpenFolder = $true
+        [bool]$OpenFolder = $true,
+        [string]$TargetMode = 'auto'
     )
     if ($Paths.Count -eq 0) { throw 'Keine XCF-Datei(en) für den Export ausgewählt.' }
     $prof = Get-ExportProfileById -ProfileId $ProfileId
@@ -1010,11 +1296,46 @@ function Invoke-ExportWithProfile {
         $cleanOut = $CustomOutDir.Trim()
     }
 
+    $fileTargetDirs = @{}
+    if (-not $cleanOut -and $TargetMode -eq 'auto') {
+        $shopIndex = Load-ShopProjectIndex
+        if ($shopIndex.Available) {
+            Ensure-XcfReaderLoaded
+            $targetsArr = @($prof.targets)
+            foreach ($fp in $Paths) {
+                $catHint = ''
+                try {
+                    $metaInf = [CToolsXcf.XcfReader]::Inspect($fp, $false)
+                    if ($metaInf.IsValid) {
+                        $p24Inf = Get-Print24FormatInfo -WidthPx $metaInf.Width -HeightPx $metaInf.Height -DpiX $metaInf.DpiX -HasResolution $metaInf.HasResolution
+                        $catHint = $p24Inf.CategoryHint
+                    }
+                } catch {}
+
+                $proj = Resolve-XcfProjectMatch -XcfPath $fp -ShopIndex $shopIndex -Print24CategoryHint $catHint
+                if ($proj.Matched) {
+                    $dirList = New-Object 'System.Collections.Generic.List[string]'
+                    foreach ($tgt in $targetsArr) {
+                        $smartDir = Resolve-SmartExportDirectory -ProjectMatch $proj -Target $tgt -ProfileId $ProfileId
+                        [void]$dirList.Add($smartDir)
+                    }
+                    $resolvedArr = $dirList.ToArray()
+                    $fileTargetDirs[$fp] = $resolvedArr
+                    $nonEmpty = @($resolvedArr | Where-Object { $_ } | Select-Object -Unique)
+                    if ($nonEmpty.Count -gt 0) {
+                        Send-Log "Auto-Zielordner für $(Split-Path $fp -Leaf) ($($proj.MotifName) / $($proj.DetectedCategory)): $($nonEmpty -join ' | ')" 'info'
+                    }
+                }
+            }
+        }
+    }
+
     $res = Invoke-GimpEngine -JobPayload @{
         mode              = 'export_profile'
         files             = $Paths
         profile           = $prof
         custom_output_dir = $cleanOut
+        file_target_dirs  = $fileTargetDirs
         overwrite_exports = $false
         gs_exe            = (Find-GhostscriptExe)
     }
@@ -1024,6 +1345,7 @@ function Invoke-ExportWithProfile {
         $exportedList = @($res.exported_paths | ForEach-Object { [string]$_ } | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) })
     }
 
+    $uniqueDirs = @($exportedList | ForEach-Object { Split-Path -Parent $_ } | Where-Object { $_ } | Select-Object -Unique)
     $commonDir = Get-CommonDirectory -FilePaths $exportedList
     $fileLines = New-Object 'System.Collections.Generic.List[string]'
     $shown = 0
@@ -1031,7 +1353,12 @@ function Invoke-ExportWithProfile {
         $shown++
         if ($shown -le 10) {
             $sz = Format-Bytes ((Get-Item -LiteralPath $ep).Length)
-            [void]$fileLines.Add("• $(Split-Path $ep -Leaf) ($sz)")
+            if ($uniqueDirs.Count -gt 1) {
+                $parentLeaf = Split-Path -Leaf (Split-Path -Parent $ep)
+                [void]$fileLines.Add("• $(Split-Path $ep -Leaf) ($sz) → $parentLeaf\")
+            } else {
+                [void]$fileLines.Add("• $(Split-Path $ep -Leaf) ($sz)")
+            }
         }
     }
     if ($exportedList.Count -gt 10) {
@@ -1042,13 +1369,23 @@ function Invoke-ExportWithProfile {
         try {
             if ($exportedList.Count -eq 1) {
                 Start-Process -FilePath 'explorer.exe' -ArgumentList "/select,`"$($exportedList[0])`""
+            } elseif ($uniqueDirs.Count -le 2) {
+                foreach ($ud in $uniqueDirs) {
+                    if (Test-Path -LiteralPath $ud -PathType Container) {
+                        Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$ud`""
+                    }
+                }
             } elseif ($commonDir -and (Test-Path -LiteralPath $commonDir -PathType Container)) {
                 Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$commonDir`""
             }
         } catch {}
     }
 
-    $dirLine = if ($commonDir) { "`nZielordner: $commonDir" } else { '' }
+    $dirLine = if ($uniqueDirs.Count -gt 1) {
+        "`nZielordner:`n" + (($uniqueDirs | ForEach-Object { "  → $_" }) -join "`n")
+    } elseif ($commonDir) {
+        "`nZielordner: $commonDir"
+    } else { '' }
     $listBlock = if ($fileLines.Count -gt 0) { "`n`nErzeugte Dateien:`n" + ($fileLines -join "`n") } else { '' }
     $errLine = if ([int]$res.err_count -gt 0) { "`nFehler: $($res.err_count)" } else { '' }
 
@@ -1139,6 +1476,7 @@ try {
     $targetProf      = if ($p -and $p.PSObject.Properties['targetProfile'] -and $p.targetProfile) { [string]$p.targetProfile } else { 'keep' }
     $targetDpi       = if ($p -and $p.PSObject.Properties['targetDpi'] -and $p.targetDpi) { [double]$p.targetDpi } else { 300.0 }
     $exportProf      = if ($p -and $p.PSObject.Properties['exportProfile'] -and $p.exportProfile) { [string]$p.exportProfile } else { 'print24_cmyk_pdf' }
+    $exportTargetMode = if ($p -and $p.PSObject.Properties['exportTargetMode'] -and $p.exportTargetMode) { [string]$p.exportTargetMode } else { 'auto' }
     $exportDir       = if ($p -and $p.PSObject.Properties['exportDir'] -and $p.exportDir) { [string]$p.exportDir } else { '' }
     $openExpDir      = if ($p -and $p.PSObject.Properties['openExportFolder']) { ($p.openExportFolder -eq $true) } else { $true }
 
@@ -1280,27 +1618,27 @@ try {
 
         'ExportBatch' {
             [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
-            Invoke-ExportWithProfile -Paths $paths -ProfileId $exportProf -CustomOutDir $exportDir -OpenFolder $openExpDir
+            Invoke-ExportWithProfile -Paths $paths -ProfileId $exportProf -CustomOutDir $exportDir -OpenFolder $openExpDir -TargetMode $exportTargetMode
         }
 
         'ExportPrint24Pdf' {
             [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
-            Invoke-ExportWithProfile -Paths $paths -ProfileId 'print24_cmyk_pdf' -CustomOutDir $exportDir -OpenFolder $openExpDir
+            Invoke-ExportWithProfile -Paths $paths -ProfileId 'print24_cmyk_pdf' -CustomOutDir $exportDir -OpenFolder $openExpDir -TargetMode $exportTargetMode
         }
 
         'ExportPrint24Cmyk' {
             [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
-            Invoke-ExportWithProfile -Paths $paths -ProfileId 'print24_cmyk_tiff' -CustomOutDir $exportDir -OpenFolder $openExpDir
+            Invoke-ExportWithProfile -Paths $paths -ProfileId 'print24_cmyk_tiff' -CustomOutDir $exportDir -OpenFolder $openExpDir -TargetMode $exportTargetMode
         }
 
         'ExportSocialPack' {
             [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
-            Invoke-ExportWithProfile -Paths $paths -ProfileId 'social_multi' -CustomOutDir $exportDir -OpenFolder $openExpDir
+            Invoke-ExportWithProfile -Paths $paths -ProfileId 'social_multi' -CustomOutDir $exportDir -OpenFolder $openExpDir -TargetMode $exportTargetMode
         }
 
         'ExportKombiPack' {
             [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
-            Invoke-ExportWithProfile -Paths $paths -ProfileId 'kombi_print_social' -CustomOutDir $exportDir -OpenFolder $openExpDir
+            Invoke-ExportWithProfile -Paths $paths -ProfileId 'kombi_print_social' -CustomOutDir $exportDir -OpenFolder $openExpDir -TargetMode $exportTargetMode
         }
 
         'OpenExportFolder' {
