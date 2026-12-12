@@ -3176,6 +3176,25 @@ function Get-GimpCachedThumbnailBytes {
     return $null
 }
 
+function Get-ShopAssistentThumbBytes {
+    param([string]$FilePath)
+    $thumbsDir = 'C:\meine Projekte\shop-assistent\app\thumbs'
+    if (-not [System.IO.Directory]::Exists($thumbsDir)) { return $null }
+    try {
+        $normLower = [System.IO.Path]::GetFullPath($FilePath).ToLowerInvariant()
+        $md5 = [System.Security.Cryptography.MD5]::Create()
+        try {
+            $hashBytes = $md5.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($normLower))
+            $hashHex = ([System.BitConverter]::ToString($hashBytes).Replace('-', '').ToLowerInvariant())
+        } finally { $md5.Dispose() }
+        $candidate = Join-Path $thumbsDir ($hashHex.Substring(0, 14) + '.jpg')
+        if ([System.IO.File]::Exists($candidate)) {
+            return [System.IO.File]::ReadAllBytes($candidate)
+        }
+    } catch {}
+    return $null
+}
+
 function Get-FilePreviewImage {
     param([string]$FilePath)
     if (-not [bool]$script:AppSettings.general['previewEnabled']) {
@@ -3208,6 +3227,11 @@ function Get-FilePreviewImage {
     # Stufe 0 (1 ms, 0 MB RAM, auch für Multi-GB-XCFs!): GIMP / FreeDesktop Thumbnail-Cache
     if ($useGimpCache -and ($isXcfGz -or $ext -eq '.xcf')) {
         $pngBytes = Get-GimpCachedThumbnailBytes -FilePath $FilePath
+    }
+
+    # Stufe 0b (<1 ms, 0 MB Ghostscript-RAM!): Fertiger PDF-Thumbnail-Cache der Shopverwaltung (app\thumbs\)
+    if ($null -eq $pngBytes -and $ext -eq '.pdf') {
+        $pngBytes = Get-ShopAssistentThumbBytes -FilePath $FilePath
     }
 
     # Stufe 1: Windows Shell / PowerToys Thumbnail-Cache (~15 ms)
