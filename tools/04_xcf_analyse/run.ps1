@@ -417,7 +417,7 @@ function Resolve-XcfProjectMatch {
         [string]$Print24CategoryHint = ''
     )
 
-    if (-not $ShopIndex -or (-not $ShopIndex.Available) -or $ShopIndex.SortedDirs.Count -eq 0 -or [string]::IsNullOrWhiteSpace($XcfPath)) {
+    if (-not $ShopIndex -or (-not $ShopIndex.Available) -or @($ShopIndex.SortedDirs).Count -eq 0 -or [string]::IsNullOrWhiteSpace($XcfPath)) {
         return [pscustomobject]@{
             Matched          = $false
             MotifId          = ''
@@ -504,13 +504,13 @@ function Get-BildbearbeitungRoot {
 function Resolve-MockupCategoryDir {
     param([string]$ProjectDir, [string]$Category)
     $mockupsRoot = Join-Path $ProjectDir 'Mockups'
-    $candidates = switch ($Category) {
-        'Grußkarte'        { @('Karten', 'Grusskarten', 'Grußkarte', 'Grusskarte') }
-        'Geschenkanhänger' { @('Geschenkanhänger', 'Geschenanhänger') }
-        'Lesezeichen'      { @('Lesezeichen') }
-        'Kunstdruck'       { @('Kunstdrucke', 'Kunstdruck', 'Print') }
-        default            { @() }
-    }
+    [string[]]$candidates = @(switch ($Category) {
+        'Grußkarte'        { 'Karten', 'Grusskarten', 'Grußkarte', 'Grusskarte' }
+        'Geschenkanhänger' { 'Geschenkanhänger', 'Geschenanhänger' }
+        'Lesezeichen'      { 'Lesezeichen' }
+        'Kunstdruck'       { 'Kunstdrucke', 'Kunstdruck', 'Print' }
+        default            { }
+    })
     if ($candidates.Count -eq 0) { return $mockupsRoot }
 
     foreach ($cand in $candidates) {
