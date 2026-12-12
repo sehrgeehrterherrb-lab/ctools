@@ -177,15 +177,14 @@
           "type": "select",
           "id": "exportProfile",
           "label": "Profil:",
-          "width": 255,
-          "default": "shop_kombi_print_ccanva",
+          "width": 245,
+          "default": "print24_cmyk_pdf",
           "options": [
-            { "value": "shop_kombi_print_ccanva", "label": "★ Shop-Kombi: print24 PDF + cCanva-PNG" },
-            { "value": "print24_cmyk_pdf",        "label": "★ print24 CMYK-PDF (ISO Coated v2)" },
-            { "value": "ccanva_motif_png",        "label": "cCanva-Motiv-PNG (ohne Beschnitt)" },
-            { "value": "fineart_print",           "label": "Fine-Art Kunstdruck (16-Bit TIFF + PNG)" },
-            { "value": "freisteller_png",         "label": "Freisteller / Merch (PNG transparent)" },
-            { "value": "print24_cmyk_tiff",       "label": "★ print24 CMYK-TIFF (Fallback)" }
+            { "value": "print24_cmyk_pdf",  "label": "★ print24 CMYK-PDF (ISO Coated v2)" },
+            { "value": "ccanva_motif_png",  "label": "cCanva-Motiv-PNG (ohne Beschnitt)" },
+            { "value": "fineart_print",     "label": "Fine-Art Kunstdruck (16-Bit TIFF + PNG)" },
+            { "value": "freisteller_png",   "label": "Freisteller / Merch (PNG transparent)" },
+            { "value": "print24_cmyk_tiff", "label": "★ print24 CMYK-TIFF (Fallback)" }
           ]
         },
         {

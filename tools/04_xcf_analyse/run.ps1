@@ -1456,7 +1456,7 @@ try {
     $targetPrec      = if ($p -and $p.PSObject.Properties['targetPrecision'] -and $p.targetPrecision) { [string]$p.targetPrecision } else { 'u16_non_linear' }
     $targetProf      = if ($p -and $p.PSObject.Properties['targetProfile'] -and $p.targetProfile) { [string]$p.targetProfile } else { 'keep' }
     $targetDpi       = if ($p -and $p.PSObject.Properties['targetDpi'] -and $p.targetDpi) { [double]$p.targetDpi } else { 300.0 }
-    $exportProf      = if ($p -and $p.PSObject.Properties['exportProfile'] -and $p.exportProfile) { [string]$p.exportProfile } else { 'shop_kombi_print_ccanva' }
+    $exportProf      = if ($p -and $p.PSObject.Properties['exportProfile'] -and $p.exportProfile) { [string]$p.exportProfile } else { 'print24_cmyk_pdf' }
     $exportTargetMode = if ($p -and $p.PSObject.Properties['exportTargetMode'] -and $p.exportTargetMode) { [string]$p.exportTargetMode } else { 'auto' }
     $exportDir       = if ($p -and $p.PSObject.Properties['exportDir'] -and $p.exportDir) { [string]$p.exportDir } else { '' }
     $openExpDir      = if ($p -and $p.PSObject.Properties['openExportFolder']) { ($p.openExportFolder -eq $true) } else { $true }
@@ -1615,11 +1615,6 @@ try {
         'ExportCcanvaPng' {
             [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
             Invoke-ExportWithProfile -Paths $paths -ProfileId 'ccanva_motif_png' -CustomOutDir $exportDir -OpenFolder $openExpDir -TargetMode $exportTargetMode
-        }
-
-        'ExportShopKombi' {
-            [string[]]$paths = @(Get-SelectedFilePaths -Context $ctx)
-            Invoke-ExportWithProfile -Paths $paths -ProfileId 'shop_kombi_print_ccanva' -CustomOutDir $exportDir -OpenFolder $openExpDir -TargetMode $exportTargetMode
         }
 
         'OpenExportFolder' {

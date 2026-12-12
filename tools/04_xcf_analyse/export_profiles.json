@@ -1,34 +1,6 @@
 {
   "profiles": [
     {
-      "id": "shop_kombi_print_ccanva",
-      "label": "★ Shop-Kombi: print24 CMYK-PDF + cCanva-PNG",
-      "description": "Öffnet die Druck-XCF einmal und erzeugt gleichzeitig die druckfertige ★ print24 CMYK-PDF (ISO Coated v2, 8-Bit, 300 dpi, mit Beschnitt) sowie das fertige cCanva-Motiv-PNG (sRGB, 2 mm Beschnitt automatisch entfernt, bei offenen Klappkarten automatisch nur die Vorderseite).",
-      "targets": [
-        {
-          "suffix": "_print24_cmyk",
-          "format": "pdf",
-          "dpi": 300,
-          "bit_depth": 8,
-          "flatten": true,
-          "color_mode": "cmyk_isocoated_v2",
-          "render_intent": "relative",
-          "target_role": "print24"
-        },
-        {
-          "suffix": "_ccanva",
-          "format": "png",
-          "dpi": 300,
-          "bit_depth": 8,
-          "flatten": true,
-          "color_mode": "srgb",
-          "target_role": "ccanva_motif",
-          "trim_bleed_mm": 2,
-          "auto_front_page": true
-        }
-      ]
-    },
-    {
       "id": "print24_cmyk_pdf",
       "label": "★ print24 CMYK-PDF (ISO Coated v2, 8-Bit, 300 dpi)",
       "description": "Druckfertiges 4/4-CMYK-PDF (GIMP → Ghostscript mit ISO Coated v2, Flate verlustfrei, Schriften in Pfade, 300 dpi) – direkt bereit für Sammeldruck & ★ print24.",
