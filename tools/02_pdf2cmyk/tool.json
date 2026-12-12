@@ -80,6 +80,36 @@
           "tooltip": "Ausgewählte PDF-Dateien mit Ghostscript nach CMYK konvertieren"
         }
       ]
+    },
+    {
+      "group": "cCanva Motiv-PNG",
+      "controls": [
+        {
+          "type": "checkbox",
+          "id": "alsoExportCanvaPng",
+          "label": "Auch cCanva-PNG erzeugen (2 mm Beschnitt abziehen)",
+          "default": false
+        },
+        {
+          "type": "select",
+          "id": "canvaTargetMode",
+          "label": "PNG-Ziel:",
+          "width": 225,
+          "options": [
+            { "value": "auto",      "label": "Auto (cCanva-Ordner nach Kategorie)" },
+            { "value": "alongside", "label": "Neben der PDF" }
+          ]
+        },
+        {
+          "type": "button",
+          "id": "btnExportCanvaPng",
+          "label": "cCanva-PNG exportieren",
+          "action": "ExportCanvaPng",
+          "style": "accent",
+          "requiresSelection": true,
+          "tooltip": "Ausgewählte RGB- oder CMYK-PDFs als 8-Bit sRGB-PNG ohne 2 mm Beschnitt (bei Klappkarten: rechte Vorderseite) exportieren"
+        }
+      ]
     }
   ]
 }

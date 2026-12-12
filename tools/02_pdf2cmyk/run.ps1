@@ -171,6 +171,222 @@ function Invoke-GhostscriptConversion {
     return $output
 }
 
+function Resolve-CanvaCategoryAndCrop {
+    param(
+        [int]$WidthPx,
+        [int]$HeightPx,
+        [string]$SourcePath
+    )
+    $dpi = 300.0
+    $bleedPx = [int][Math]::Round(2.0 / 25.4 * $dpi) # 24 px bei 300 dpi
+    $wMm = $WidthPx * 25.4 / $dpi
+    $hMm = $HeightPx * 25.4 / $dpi
+    $tol = 3.0
+
+    $category = ''
+    $cropMode = 'all_sides'
+
+    # 1. Offene DIN-A6-Klappkarte (214 x 152 mm ± 3 mm): rechte Hälfte ab Falz ohne 2 mm Beschnitt oben/rechts/unten
+    if ([Math]::Abs($wMm - 214.0) -le $tol -and [Math]::Abs($hMm - 152.0) -le $tol) {
+        $category = 'Grußkarte'
+        $cropMode = 'klappkarte_right'
+    } elseif (([Math]::Abs($wMm - 109.0) -le $tol -and [Math]::Abs($hMm - 152.0) -le $tol) -or
+              ([Math]::Abs($wMm - 152.0) -le $tol -and [Math]::Abs($hMm - 109.0) -le $tol)) {
+        $category = 'Grußkarte'
+    } elseif (([Math]::Abs($wMm - 56.0) -le $tol -and [Math]::Abs($hMm - 152.0) -le $tol) -or
+              ([Math]::Abs($wMm - 152.0) -le $tol -and [Math]::Abs($hMm - 56.0) -le $tol)) {
+        $category = 'Lesezeichen'
+    } elseif (([Math]::Abs($wMm - 59.0) -le $tol -and [Math]::Abs($hMm - 89.0) -le $tol) -or
+              ([Math]::Abs($wMm - 89.0) -le $tol -and [Math]::Abs($hMm - 59.0) -le $tol) -or
+              ([Math]::Abs($wMm - 46.0) -le $tol -and [Math]::Abs($hMm - 46.0) -le $tol)) {
+        $category = 'Geschenkanhänger'
+    }
+
+    # Pfad-Fallback für Kategorie (z. B. Kunstdrucke oder Sonderformate)
+    if (-not $category) {
+        if ($SourcePath -match 'Gru.?karten|Grusskarten') { $category = 'Grußkarte' }
+        elseif ($SourcePath -match 'Geschenkanh.?nger|Geschenanh.?nger') { $category = 'Geschenkanhänger' }
+        elseif ($SourcePath -match 'Lesezeichen') { $category = 'Lesezeichen' }
+        elseif ($SourcePath -match 'Kunstdruck') { $category = 'Kunstdruck' }
+        else { $category = 'Unbekannt' }
+    }
+
+    if ($cropMode -eq 'klappkarte_right') {
+        $x = [int][Math]::Floor($WidthPx / 2.0)
+        $y = $bleedPx
+        $w = ($WidthPx - $x) - $bleedPx
+        $h = $HeightPx - (2 * $bleedPx)
+    } else {
+        $x = $bleedPx
+        $y = $bleedPx
+        $w = $WidthPx - (2 * $bleedPx)
+        $h = $HeightPx - (2 * $bleedPx)
+    }
+
+    # Sicherheits-Check: nur zuschneiden, wenn w > 100 und h > 100
+    $applyCrop = ($w -gt 100 -and $h -gt 100 -and $x -ge 0 -and $y -ge 0 -and ($x + $w) -le $WidthPx -and ($y + $h) -le $HeightPx)
+    if (-not $applyCrop) {
+        $x = 0; $y = 0; $w = $WidthPx; $h = $HeightPx
+    }
+
+    return [pscustomobject]@{
+        Category  = $category
+        CropMode  = if ($applyCrop) { $cropMode } else { 'none' }
+        X         = $x
+        Y         = $y
+        W         = $w
+        H         = $h
+        WidthMm   = [Math]::Round($wMm, 1)
+        HeightMm  = [Math]::Round($hMm, 1)
+    }
+}
+
+function Resolve-CanvaTargetDir {
+    param(
+        [string]$Category,
+        [string]$SourcePath,
+        [string]$TargetMode = 'auto',
+        [string]$OverrideOutputDir = ''
+    )
+    if (-not [string]::IsNullOrWhiteSpace($OverrideOutputDir)) {
+        $dir = $OverrideOutputDir.Trim()
+    } elseif ($TargetMode -eq 'alongside') {
+        $dir = [System.IO.Path]::GetDirectoryName($SourcePath)
+    } else {
+        $dir = switch ($Category) {
+            'Grußkarte'        { 'C:\Users\carme\Desktop\Bildbearbeitung\0 print 24 Vorlagen\Grußkarten\canva png (Karte ganz fertig)' }
+            'Geschenkanhänger' { 'C:\Users\carme\Desktop\Bildbearbeitung\0 print 24 Vorlagen\Geschenkanhänger\canva png ganz fertig' }
+            'Lesezeichen'      { 'C:\Users\carme\Desktop\Bildbearbeitung\0 print 24 Vorlagen\Lesezeichen 52x148\canva png ganz fertig' }
+            'Kunstdruck'       { 'C:\Users\carme\Desktop\Bildbearbeitung\0 print 24 Vorlagen\Kunstdrucke' }
+            default            { [System.IO.Path]::GetDirectoryName($SourcePath) }
+        }
+    }
+
+    # Sicherheitsregel: Niemals in <projekt_ordner>\Mockups\<Kategorie>\ schreiben!
+    if ($dir -match '(?i)\\Mockups(\\|$)') {
+        throw "Sicherheitsabbruch: Zielordner liegt im geschützten Mockups-Bereich: $dir"
+    }
+    return $dir
+}
+
+function Get-UniquePngOutputPath {
+    param([string]$Directory, [string]$SourcePath)
+    $base = [System.IO.Path]::GetFileNameWithoutExtension($SourcePath)
+    # Sauberer Motivname ohne trailing _CMYK / _CMYK_YYYYMMDD_HHMMSS
+    $cleanBase = $base -replace '(?i)_CMYK(_\d{8}_\d{6})?$', ''
+    if ([string]::IsNullOrWhiteSpace($cleanBase)) { $cleanBase = $base }
+
+    $candidate = Join-Path $Directory ($cleanBase + '.png')
+    if (-not (Test-Path -LiteralPath $candidate)) { return $candidate }
+
+    $n = 2
+    while ($true) {
+        $candN = Join-Path $Directory ("${cleanBase}_${n}.png")
+        if (-not (Test-Path -LiteralPath $candN)) { return $candN }
+        $n++
+    }
+}
+
+function Export-CanvaMotifPng {
+    param(
+        [string]$Ghostscript,
+        [string]$Source,
+        [string]$ToolDir,
+        [string]$TargetMode = 'auto',
+        [string]$OverrideOutputDir = ''
+    )
+    Add-Type -AssemblyName System.Drawing
+
+    $cmykIcc = Join-Path (Join-Path $ToolDir 'Profiles') 'ISOcoated_v2_eci.icc'
+    $hasIcc = (Test-Path -LiteralPath $cmykIcc -PathType Leaf)
+    $tmpPng = Join-Path ([System.IO.Path]::GetTempPath()) ('ctools_ccanva_' + [Guid]::NewGuid().ToString('N') + '.png')
+
+    try {
+        $readAllow = if ($hasIcc) { $Source + ';' + $cmykIcc } else { $Source }
+        $gsArgs = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($a in @(
+            '-dSAFER',
+            ('--permit-file-read=' + $readAllow),
+            ('--permit-file-write=' + $tmpPng),
+            '-dBATCH',
+            '-dNOPAUSE',
+            '-dNOPROMPT',
+            '-sDEVICE=png16m',
+            '-r300',
+            '-dFirstPage=1',
+            '-dLastPage=1',
+            '-dTextAlphaBits=4',
+            '-dGraphicsAlphaBits=4',
+            '-dRenderIntent=1',
+            '-dBlackPtComp=1'
+        )) { [void]$gsArgs.Add($a) }
+        if ($hasIcc) {
+            [void]$gsArgs.Add('-sDefaultCMYKProfile=' + $cmykIcc)
+        }
+        [void]$gsArgs.Add('-sOutputFile=' + $tmpPng)
+        [void]$gsArgs.Add($Source)
+
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $Ghostscript
+        $psi.Arguments = ($gsArgs | ForEach-Object { '"' + ($_ -replace '"', '\"') + '"' }) -join ' '
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardError = $true
+        $psi.RedirectStandardOutput = $true
+
+        $process = New-Object System.Diagnostics.Process
+        $process.StartInfo = $psi
+        [void]$process.Start()
+        $stdout = $process.StandardOutput.ReadToEnd()
+        $stderr = $process.StandardError.ReadToEnd()
+        $process.WaitForExit()
+
+        if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $tmpPng) -or (Get-Item -LiteralPath $tmpPng).Length -eq 0) {
+            $details = ($stderr + "`r`n" + $stdout).Trim()
+            if ($details.Length -gt 1000) { $details = $details.Substring($details.Length - 1000) }
+            throw "Ghostscript PNG-Render fehlgeschlagen bei '$Source': $details"
+        }
+
+        $srcBmp = $null
+        $cropBmp = $null
+        $gfx = $null
+        try {
+            $srcBmp = New-Object System.Drawing.Bitmap($tmpPng)
+            $info = Resolve-CanvaCategoryAndCrop -WidthPx $srcBmp.Width -HeightPx $srcBmp.Height -SourcePath $Source
+            $targetDir = Resolve-CanvaTargetDir -Category $info.Category -SourcePath $Source -TargetMode $TargetMode -OverrideOutputDir $OverrideOutputDir
+            if (-not [System.IO.Directory]::Exists($targetDir)) {
+                [void][System.IO.Directory]::CreateDirectory($targetDir)
+            }
+            $outPng = Get-UniquePngOutputPath -Directory $targetDir -SourcePath $Source
+
+            $cropBmp = New-Object System.Drawing.Bitmap($info.W, $info.H, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+            $cropBmp.SetResolution(300, 300)
+            $gfx = [System.Drawing.Graphics]::FromImage($cropBmp)
+            $gfx.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
+            $gfx.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $srcRect = New-Object System.Drawing.Rectangle($info.X, $info.Y, $info.W, $info.H)
+            $dstRect = New-Object System.Drawing.Rectangle(0, 0, $info.W, $info.H)
+            $gfx.DrawImage($srcBmp, $dstRect, $srcRect, [System.Drawing.GraphicsUnit]::Pixel)
+            $cropBmp.Save($outPng, [System.Drawing.Imaging.ImageFormat]::Png)
+
+            return [pscustomobject]@{
+                OutputPath = $outPng
+                Category   = $info.Category
+                CropMode   = $info.CropMode
+                WidthPx    = $info.W
+                HeightPx   = $info.H
+                SourceMm   = "$($info.WidthMm)x$($info.HeightMm) mm"
+            }
+        } finally {
+            if ($null -ne $gfx) { $gfx.Dispose() }
+            if ($null -ne $cropBmp) { $cropBmp.Dispose() }
+            if ($null -ne $srcBmp) { $srcBmp.Dispose() }
+        }
+    } finally {
+        if (Test-Path -LiteralPath $tmpPng) { Remove-Item -LiteralPath $tmpPng -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 function Show-PdfList {
     param([string]$WorkingDir, [string]$ToolDir, [bool]$IncludeSubfolders)
     Send-Progress -1 'Suche PDF-Dateien…'
@@ -290,9 +506,11 @@ try {
             $compression = if ($ctx.params -and $ctx.params.PSObject.Properties['compression'] -and $ctx.params.compression) { [string]$ctx.params.compression } else { 'lossless' }
             $dpiMode = if ($ctx.params -and $ctx.params.PSObject.Properties['dpiMode'] -and $ctx.params.dpiMode) { [string]$ctx.params.dpiMode } else { 'keep' }
             $dpiLabel = if ($dpiMode -eq 'keep') { 'Original-DPI' } else { "$dpiMode dpi" }
+            $alsoPng = ($ctx.params -and $ctx.params.PSObject.Properties['alsoExportCanvaPng'] -and $ctx.params.alsoExportCanvaPng -eq $true)
+            $canvaMode = if ($ctx.params -and $ctx.params.PSObject.Properties['canvaTargetMode'] -and $ctx.params.canvaTargetMode) { [string]$ctx.params.canvaTargetMode } else { 'auto' }
 
-            Send-Log "Starte CMYK-Konvertierung für $($files.Count) Datei(en) | Profil: '$profileName' | Komprimierung: $compression | Auflösung: $dpiLabel | Ziel: '$outputDir'" 'info'
-            $ok = 0; $err = 0; $idx = 0
+            Send-Log "Starte CMYK-Konvertierung für $($files.Count) Datei(en) | Profil: '$profileName' | Komprimierung: $compression | Auflösung: $dpiLabel | Ziel: '$outputDir'$(if ($alsoPng) { " | + cCanva-PNG ($canvaMode)" })" 'info'
+            $ok = 0; $err = 0; $pngOk = 0; $idx = 0
             foreach ($f in $files) {
                 $idx++
                 $pct = [int][Math]::Round((($idx - 1) * 100.0) / $files.Count)
@@ -303,18 +521,67 @@ try {
                     $outSize = (Get-Item -LiteralPath $out).Length
                     $ok++
                     Send-Log "Erstellt: $(Split-Path $out -Leaf) ($(Format-Bytes $srcSize) → $(Format-Bytes $outSize))" 'ok'
+
+                    if ($alsoPng) {
+                        try {
+                            $pngRes = Export-CanvaMotifPng -Ghostscript $gs -Source $f -ToolDir $toolDir -TargetMode $canvaMode
+                            $pngOk++
+                            Send-Log "cCanva-PNG ($($pngRes.Category), $($pngRes.WidthPx)x$($pngRes.HeightPx) px): $($pngRes.OutputPath)" 'ok'
+                        } catch {
+                            $err++
+                            Send-Log "cCanva-PNG Fehler bei '$(Split-Path $f -Leaf)': $($_.Exception.Message)" 'error'
+                        }
+                    }
                 } catch {
                     $err++
                     Send-Log $_.Exception.Message 'error'
                 }
             }
-            Send-Progress 100 "Konvertierung abgeschlossen ($ok OK, $err Fehler)."
+            Send-Progress 100 "Konvertierung abgeschlossen ($ok CMYK OK$(if ($alsoPng) { ", $pngOk cCanva-PNG OK" }), $err Fehler)."
             Send-Event @{ type = 'refresh' }
+            $msgText = "Konvertierung abgeschlossen.`nCMYK erfolgreich: $ok"
+            if ($alsoPng) { $msgText += "`ncCanva-PNGs erstellt: $pngOk" }
+            $msgText += "`nFehler: $err"
             Send-Event @{
                 type  = 'message'
                 level = $(if ($err -gt 0) { 'warn' } else { 'info' })
                 title = 'PDF2CMYK – Ergebnis'
-                text  = "Konvertierung abgeschlossen.`nErfolgreich: $ok`nFehler: $err"
+                text  = $msgText
+            }
+        }
+        'ExportCanvaPng' {
+            $gs = Get-GhostscriptPath
+            if (-not $gs) {
+                throw 'Ghostscript (gswin64c.exe) wurde nicht gefunden. Bitte Ghostscript 64-Bit installieren.'
+            }
+            $files = @($ctx.selectedItems | ForEach-Object { [string]$_.key } | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -Unique)
+            if ($files.Count -eq 0) {
+                throw 'Keine PDF-Dateien ausgewählt.'
+            }
+            $canvaMode = if ($ctx.params -and $ctx.params.PSObject.Properties['canvaTargetMode'] -and $ctx.params.canvaTargetMode) { [string]$ctx.params.canvaTargetMode } else { 'auto' }
+            $overrideDir = if ($ctx.params -and $ctx.params.PSObject.Properties['canvaOverrideDir']) { [string]$ctx.params.canvaOverrideDir } else { '' }
+
+            Send-Log "Starte cCanva-Motiv-PNG-Export für $($files.Count) PDF(s) | Zielmodus: $canvaMode" 'info'
+            $ok = 0; $err = 0; $idx = 0
+            foreach ($f in $files) {
+                $idx++
+                $pct = [int][Math]::Round((($idx - 1) * 100.0) / $files.Count)
+                Send-Progress $pct "Exportiere cCanva-PNG ($idx/$($files.Count)): $(Split-Path $f -Leaf)"
+                try {
+                    $pngRes = Export-CanvaMotifPng -Ghostscript $gs -Source $f -ToolDir $toolDir -TargetMode $canvaMode -OverrideOutputDir $overrideDir
+                    $ok++
+                    Send-Log "cCanva-PNG ($($pngRes.Category), $($pngRes.SourceMm) → $($pngRes.WidthPx)x$($pngRes.HeightPx) px): $($pngRes.OutputPath)" 'ok'
+                } catch {
+                    $err++
+                    Send-Log $_.Exception.Message 'error'
+                }
+            }
+            Send-Progress 100 "cCanva-PNG-Export abgeschlossen ($ok OK, $err Fehler)."
+            Send-Event @{
+                type  = 'message'
+                level = $(if ($err -gt 0) { 'warn' } else { 'info' })
+                title = 'cCanva Motiv-PNG – Ergebnis'
+                text  = "cCanva-PNG-Export abgeschlossen.`nErfolgreich: $ok`nFehler: $err"
             }
         }
         default {
