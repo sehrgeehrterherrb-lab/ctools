@@ -1,0 +1,65 @@
+{
+  "id": "shop_bestand",
+  "title": "Shop-Bestand",
+  "description": "Steuert den lokalen Shop-Assistent-Server (im Account-Kontext 'carme'), öffnet die Web-App im Browser und zeigt Live-Bestandszahlen aus SQLite.",
+  "script": "run.ps1",
+  "onActivateAction": "Status",
+  "ribbon": [
+    {
+      "group": "Shop-Server",
+      "controls": [
+        {
+          "type": "button",
+          "id": "btnOpenApp",
+          "label": "Open Site (Browser)",
+          "action": "OpenApp",
+          "style": "primary",
+          "tooltip": "Startet den Shop-Server (falls gestoppt, im Kontext 'carme') und öffnet http://127.0.0.1:3456 im Browser"
+        },
+        {
+          "type": "button",
+          "id": "btnRestartServer",
+          "label": "Server (Re)Start",
+          "action": "RestartServer",
+          "style": "accent",
+          "tooltip": "Stoppt eine laufende Server-Instanz sauber und startet den Server neu (im Kontext 'carme')"
+        },
+        {
+          "type": "button",
+          "id": "btnStopServer",
+          "label": "Server Shutdown",
+          "action": "StopServer",
+          "style": "danger",
+          "tooltip": "Beendet den lokalen Node.js Shop-Server sauber über /api/server/shutdown (funktioniert aus jedem Windows-Account)",
+          "confirm": "Lokalen Shop-Server wirklich beenden?"
+        },
+        {
+          "type": "button",
+          "id": "btnStatus",
+          "label": "Status prüfen",
+          "action": "Status",
+          "tooltip": "Live-Server-Status (User/PID) und Bestandszahlen aus shop_bestand.db aktualisieren"
+        }
+      ]
+    },
+    {
+      "group": "Steuerung & Setup",
+      "controls": [
+        {
+          "type": "button",
+          "id": "btnOpenTray",
+          "label": "Shop-Control (Tray)",
+          "action": "OpenTray",
+          "tooltip": "Startet Shop-Control im Windows-Infobereich oder holt das Kontrollfenster nach vorne"
+        },
+        {
+          "type": "button",
+          "id": "btnSetupTask",
+          "label": "Windows-Aufgabe einrichten",
+          "action": "SetupTask",
+          "tooltip": "Richtet einmalig (mit Admin-Bestätigung) die Windows-Aufgabe 'ShopAssistentServer' für den Account 'carme' ein"
+        }
+      ]
+    }
+  ]
+}
